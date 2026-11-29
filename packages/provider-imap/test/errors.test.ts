@@ -111,6 +111,56 @@ describe('IMAP error mapping', () => {
     expect(error.failure).toEqual({ provider: 'imap', phase: 'smtp' });
   });
 
+  // Nodemailer's errors for a refused greeting and for a server that ends the
+  // session at EHLO, and for a connection closed after the message was sent.
+  const smtpRefusal = (code: string, command: string, response: string, message: string) =>
+    Object.assign(new Error(`${message}: ${response}`), {
+      code,
+      command,
+      response,
+      responseCode: Number(response.slice(0, 3)),
+    });
+
+  it.each([
+    [
+      'greeting',
+      smtpRefusal('EPROTOCOL', 'CONN', '421 4.7.0 try later', 'Invalid greeting. response=421 4.7.0 try later'),
+    ],
+    [
+      'EHLO',
+      smtpRefusal(
+        'ECONNECTION',
+        'EHLO',
+        '421 4.7.0 try later',
+        'Server terminates connection. response=421 4.7.0 try later',
+      ),
+    ],
+    ['HELO', smtpRefusal('EPROTOCOL', 'HELO', '451 4.3.0 try later', 'Invalid HELO. response=451 4.3.0 try later')],
+  ])('reports an SMTP %s refused for now as rate limited', (_step, input) => {
+    const error = mapImapError(input, 'smtp');
+    expect(error).toMatchObject({ code: 'rate_limited' });
+    expect(error.message).toMatch(/^IMAP\/SMTP server temporarily refused the session: /);
+    expect(error.failure).toEqual({ provider: 'imap', phase: 'smtp', reason: 'other' });
+  });
+
+  it.each([
+    [
+      'a greeting refused for good',
+      smtpRefusal('EPROTOCOL', 'CONN', '554 5.7.1 no', 'Invalid greeting. response=554 5.7.1 no'),
+    ],
+    [
+      'a connection closed with a 421 at any step',
+      smtpRefusal('ECONNECTION', 'CONN', '421 4.4.2 timeout', 'Connection closed unexpectedly'),
+    ],
+    ['an unexpected reply', smtpRefusal('EPROTOCOL', 'CONN', '421 4.3.2 closing', 'Unexpected Response')],
+  ])('keeps %s as unavailable', (_name, input) => {
+    expect(mapImapError(input, 'smtp')).toMatchObject({ code: 'provider_unavailable' });
+  });
+
+  it.each([undefined, null])('maps a %s rejection reason without throwing', (input) => {
+    expect(mapImapError(input, 'smtp')).toMatchObject({ code: 'provider_unavailable' });
+  });
+
   it('includes the IMAP server reply for failed commands', () => {
     const error = Object.assign(new Error('Command failed'), {
       responseStatus: 'BAD',

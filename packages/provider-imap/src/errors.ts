@@ -90,6 +90,7 @@ export function mapImapError(error: unknown, phase?: FailurePhase): EmailError {
     authenticationFailed?: boolean;
     serverResponseCode?: string;
     responseCode?: number;
+    command?: string;
     message?: string;
     reason?: unknown;
   };
@@ -144,10 +145,31 @@ export function mapImapError(error: unknown, phase?: FailurePhase): EmailError {
       { ...failure, reason: 'tls_untrusted' },
     );
   }
+  if (isTemporarySmtpRefusal(value)) {
+    return new EmailError('rate_limited', `IMAP/SMTP server temporarily refused the session: ${detail}`, undefined, {
+      ...failure,
+      reason: unavailableReason(value, network?.reason),
+    });
+  }
   return new EmailError('provider_unavailable', `IMAP/SMTP operation failed: ${detail}`, undefined, {
     ...failure,
     reason: closedReason(cause, network?.reason) ?? unavailableReason(value, network?.reason),
   });
+}
+
+/**
+ * A 4yz reply to the SMTP greeting or to EHLO, HELO or LHLO, which a server
+ * sends to be tried later, often when it limits how many sessions or messages
+ * an account opens in a minute. The client hasn't logged in or named a
+ * message yet, so nothing was sent. Nodemailer names the greeting CONN, as it
+ * does a connection closed at any step, so the greeting is told by its message.
+ */
+function isTemporarySmtpRefusal(value: { code?: string; command?: string; responseCode?: number; message?: string }) {
+  const reply = value?.responseCode;
+  if (typeof reply !== 'number' || reply < 400 || reply >= 500) return false;
+  if (value.command === 'CONN')
+    return value.code === 'EPROTOCOL' && (value.message ?? '').startsWith('Invalid greeting');
+  return value.command === 'EHLO' || value.command === 'HELO' || value.command === 'LHLO';
 }
 
 /** Why the connection closed, when its cause is recognized. */
