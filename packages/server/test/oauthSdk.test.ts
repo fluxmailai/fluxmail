@@ -155,6 +155,14 @@ class TestProvider implements OAuthClientProvider {
     this.saved = tokens;
   }
 
+  // The SDK calls this when the server rejects a refresh token with invalid_grant.
+  invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery') {
+    if (scope === 'all' || scope === 'tokens') this.saved = undefined;
+    if (scope === 'all' || scope === 'client') this.client = undefined;
+    if (scope === 'all' || scope === 'verifier') this.verifier = '';
+    if (scope === 'all' || scope === 'discovery') this.discovery = undefined;
+  }
+
   redirectToAuthorization(url: URL) {
     this.signInRequests += 1;
     if (this.approve) this.pendingCode = approveInBrowser(this.origin, url);
@@ -217,6 +225,7 @@ describe('MCP SDK client compatibility', () => {
       await expect(
         revoked.connect(new StreamableHTTPClientTransport(mcpUrl, { authProvider: provider })),
       ).rejects.toThrow(UnauthorizedError);
+      expect(provider.saved).toBeUndefined();
       expect(provider.signInRequests).toBe(requestsBefore + 1);
     },
   );
