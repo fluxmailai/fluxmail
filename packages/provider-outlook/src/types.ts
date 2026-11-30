@@ -29,6 +29,7 @@ export interface GraphAttachment {
 }
 
 export interface GraphMessage {
+  '@odata.etag'?: string;
   id?: string | null;
   conversationId?: string | null;
   parentFolderId?: string | null;

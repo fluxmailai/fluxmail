@@ -145,6 +145,11 @@ interface FolderSnapshot {
   allMailExcludedFolderIds: Set<string>;
 }
 
+interface ConditionalWrite {
+  /** No request means the change already took effect. */
+  rebuildOnRetry: () => Promise<RequestInit | undefined>;
+}
+
 interface RequestOptions {
   nonIdempotent?: boolean;
   includeAuth?: boolean;
@@ -424,7 +429,13 @@ export class OutlookProvider implements EmailProvider {
     return pathOrUrl;
   }
 
-  private async request<T = void>(pathOrUrl: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<T> {
+  private request(pathOrUrl: string, init: RequestInit, options: ConditionalWrite): Promise<void>;
+  private request<T = void>(pathOrUrl: string, init?: RequestInit, options?: RequestOptions): Promise<T>;
+  private async request<T>(
+    pathOrUrl: string,
+    init: RequestInit = {},
+    options: RequestOptions & Partial<ConditionalWrite> = {},
+  ): Promise<T | undefined> {
     const url = this.url(pathOrUrl);
     let forceRefresh = false;
     let lastError: unknown;
@@ -492,13 +503,38 @@ export class OutlookProvider implements EmailProvider {
           error instanceof EmailError &&
           error.failure?.phase === 'token_refresh' &&
           error.failure.reason === 'connection_reset';
+        const versionConflict = options.rebuildOnRetry && error instanceof GraphHttpError && error.status === 412;
         const retryable =
           (isRetryableGraphError(error) && (!options.nonIdempotent || (error as GraphHttpError).status === 429)) ||
           (!options.nonIdempotent && isLostConnection(error)) ||
-          tokenRefreshLost;
-        if (!retryable || attempt === MAX_RETRIES || options.signal?.aborted) break;
-        const retryAfterMs = (error as GraphHttpError).retryAfterMs;
-        await sleep(retryAfterMs ?? 250 * 2 ** attempt, options.signal);
+          tokenRefreshLost ||
+          versionConflict;
+        if (!retryable || options.signal?.aborted) break;
+        const lastAttempt = attempt === MAX_RETRIES;
+        if (lastAttempt && versionConflict) {
+          throw new EmailError(
+            'provider_unavailable',
+            'The message kept changing in Outlook. Try the category change again.',
+            undefined,
+            { provider: 'outlook', phase: 'request', reason: 'http_error', httpStatus: 412 },
+          );
+        }
+        if (!lastAttempt) {
+          const retryAfterMs = (error as GraphHttpError).retryAfterMs;
+          await sleep(retryAfterMs ?? 250 * 2 ** attempt, options.signal);
+        }
+        const throttled = error instanceof GraphHttpError && error.status === 429;
+        // A throttled write never ran. Its ETag will reject a stale retry. On the last ambiguous
+        // write, a read can still confirm success without sending another PATCH.
+        if (
+          options.rebuildOnRetry &&
+          !tokenRefreshLost &&
+          (!throttled || (!lastAttempt && !new Headers(init.headers).has('if-match')))
+        ) {
+          const next = await options.rebuildOnRetry();
+          if (!next) return;
+          init = next;
+        }
       }
     }
     throw toEmailError(lastError);
@@ -1503,20 +1539,24 @@ export class OutlookProvider implements EmailProvider {
       if (!resolved.length) return;
       const requestedNames = new Set(resolved.map((label) => folderNameKey(label, true)));
       await forEachLimited(ids, MESSAGE_CONCURRENCY, async (id) => {
-        const message = await this.request<GraphMessage>(
-          `/me/messages/${encodeURIComponent(id)}?${new URLSearchParams({ $select: 'categories' })}`,
-        );
-        const current = message.categories ?? [];
-        const currentNames = new Set(current.map((label) => folderNameKey(label, true)));
-        const categories = adding
-          ? [...current, ...resolved.filter((label) => !currentNames.has(folderNameKey(label, true)))]
-          : current.filter((label) => !requestedNames.has(folderNameKey(label, true)));
-        if (categories.length === current.length && categories.every((label, index) => label === current[index]))
-          return;
-        await this.request(`/me/messages/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ categories }),
-        });
+        const path = `/me/messages/${encodeURIComponent(id)}`;
+        const prepare = async (): Promise<RequestInit | undefined> => {
+          const message = await this.request<GraphMessage>(`${path}?$select=categories`);
+          const current = message.categories ?? [];
+          const currentNames = new Set(current.map((label) => folderNameKey(label, true)));
+          const categories = adding
+            ? [...current, ...resolved.filter((label) => !currentNames.has(folderNameKey(label, true)))]
+            : current.filter((label) => !requestedNames.has(folderNameKey(label, true)));
+          if (categories.length === current.length) return;
+          const etag = message['@odata.etag'];
+          return {
+            method: 'PATCH',
+            headers: etag ? { 'if-match': etag } : undefined,
+            body: JSON.stringify({ categories }),
+          };
+        };
+        const init = await prepare();
+        if (init) await this.request(path, init, { rebuildOnRetry: prepare });
       });
       return;
     }
