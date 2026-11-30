@@ -4,12 +4,16 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-11-30
+
 ### Fixed
 
-- [MCP / CLI / REST] Retry an Outlook request when its connection resets before the response arrives, if repeating it gives the same result. This covers listing, searching and reading mail, refreshing the access token, marking messages, and updating drafts. Before, a single reset failed the request with `provider_unavailable`. Fluxmail doesn't repeat a send, move, delete or new draft after a reset, because Outlook may already have applied it. A folder rename or attachment removal that Outlook applied before the reset is now reported as done ([#364](https://github.com/fluxmailai/fluxmail/pull/364))
-- [MCP / CLI / REST] Report `rate_limited` when an IMAP account's SMTP server temporarily refuses a connection with a 4xx reply to its greeting or `EHLO`, as some servers do when an account sends too many messages in a minute. Nothing was sent, so the send can be retried after a short wait, and a scheduled send refused this way is tried again later. Before, Fluxmail reported the mail provider as unavailable and recorded the send as uncertain ([#359](https://github.com/fluxmailai/fluxmail/pull/359))
-- [MCP / CLI / REST] Stop reporting a send or forward retried with the same idempotency key as a new uncertain-send error. Fluxmail returns the stored outcome without sending again, so anonymous telemetry now marks these events as replays and sends no error report for them. The CLI does this for self-hosted instances, not Fluxmail Cloud profiles, and repeats of a scheduled send after it goes out are still each reported. REST also returns `Idempotency-Replayed: true` on these responses ([#357](https://github.com/fluxmailai/fluxmail/pull/357))
-- [MCP / CLI / REST] Cancel a draft's pending scheduled send when the draft is deleted through Fluxmail. Before, the schedule stayed pending and failed when its time came ([#356](https://github.com/fluxmailai/fluxmail/pull/356))
+- [MCP / CLI / REST] Retry Outlook reads, token refreshes and repeatable updates after a connection reset. If Outlook completed a folder rename or attachment removal before the reset, report it as done ([#364](https://github.com/fluxmailai/fluxmail/pull/364))
+- [MCP / CLI / REST] Report `rate_limited` when an IMAP account's SMTP server replies with a temporary 4xx refusal in its greeting or in response to `EHLO`, `HELO` or `LHLO`. No mail has been sent at that point, so Fluxmail retries scheduled sends after a delay ([#359](https://github.com/fluxmailai/fluxmail/pull/359))
+- [MCP / CLI / REST] Skip duplicate error reports when a retry with the same idempotency key returns the same send or forward outcome. Self-hosted Fluxmail marks the replay in anonymous telemetry. A retry after a scheduled send has run can still produce an error report ([#357](https://github.com/fluxmailai/fluxmail/pull/357))
+- [REST] Return `Idempotency-Replayed: true` when a delivery request reuses an idempotency key and returns the stored outcome ([#357](https://github.com/fluxmailai/fluxmail/pull/357))
+- [MCP / CLI / REST] Cancel a draft's pending scheduled send when the draft is deleted through Fluxmail. The schedule used to stay pending and fail when its send time arrived ([#356](https://github.com/fluxmailai/fluxmail/pull/356))
+- [MCP / CLI / REST] Save drafts and sent copies on IMAP servers that advertise a very large `APPENDLIMIT` ([#361](https://github.com/fluxmailai/fluxmail/pull/361))
 
 ## [0.33.1] - 2026-11-23
 
@@ -660,7 +664,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.33.1...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.33.2...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -700,3 +704,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.32.0]: https://github.com/fluxmailai/fluxmail/compare/v0.31.0...v0.32.0
 [0.33.0]: https://github.com/fluxmailai/fluxmail/compare/v0.32.0...v0.33.0
 [0.33.1]: https://github.com/fluxmailai/fluxmail/compare/v0.33.0...v0.33.1
+[0.33.2]: https://github.com/fluxmailai/fluxmail/compare/v0.33.1...v0.33.2
