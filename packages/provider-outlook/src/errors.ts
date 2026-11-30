@@ -24,6 +24,21 @@ export function isRetryableGraphError(err: unknown): boolean {
   return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }
 
+/**
+ * Whether the connection dropped before the response arrived, so a request that changes nothing can be
+ * sent again. Undici reports a socket the server closed as UND_ERR_SOCKET.
+ */
+export function isLostConnection(err: unknown): boolean {
+  if (err instanceof EmailError || err instanceof GraphHttpError) return false;
+  if (networkFailure(err)?.reason === 'connection_reset') return true;
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    if ((current as { code?: unknown }).code === 'UND_ERR_SOCKET') return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 /** Map a Graph or network error to an EmailError. `phase` applies when the error has none yet. */
 export function toEmailError(err: unknown, phase: FailurePhase = 'request'): EmailError {
   if (err instanceof EmailError) {
@@ -36,7 +51,10 @@ export function toEmailError(err: unknown, phase: FailurePhase = 'request'): Ema
     provider: 'outlook',
     phase,
     ...(graph.status !== undefined ? { httpStatus: graph.status } : {}),
-    ...(networkFailure(err) ?? { reason: graph.status !== undefined ? 'http_error' : 'other' }),
+    ...(networkFailure(err) ??
+      (isLostConnection(err)
+        ? { reason: 'connection_reset' }
+        : { reason: graph.status !== undefined ? 'http_error' : 'other' })),
   };
   if (graph.status === 401 || /InvalidAuthenticationToken|invalid_grant/i.test(graph.code ?? message)) {
     return new EmailError(

@@ -2271,6 +2271,24 @@ describe('OutlookProvider folder renaming', () => {
     expect(error).toMatchObject({ message: 'A folder named "Hidden" already exists. Choose another name.' });
   });
 
+  it('reports a rename as done when Graph applied it before the connection reset', async () => {
+    const { outlook, tree, refusePatch } = graph([{ id: 'folder-receipts', displayName: 'Receipts' }]);
+    refusePatch
+      .mockImplementationOnce((id) => {
+        tree.find((folder) => folder.id === id)!.displayName = 'Invoices';
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+        });
+      })
+      .mockReturnValueOnce(json({ error: { code: 'ErrorFolderExists', message: 'private exists' } }, 409));
+
+    await expect(outlook.renameFolder('Receipts', 'Invoices')).resolves.toMatchObject({
+      folder: { id: 'folder-receipts', name: 'Invoices' },
+      previous: { name: 'Receipts' },
+    });
+    expect(refusePatch).toHaveBeenCalledTimes(2);
+  });
+
   it('returns the folder unchanged when the name is the one it has', async () => {
     const { outlook, patches } = graph([{ id: 'folder-receipts', displayName: 'Receipts' }]);
 
@@ -2530,5 +2548,186 @@ describe('OutlookProvider folder moving', () => {
     expect(denied).toMatchObject({ code: 'permission_denied' });
     expect(denied.message).toContain('Outlook would not move the folder "Receipts" to "Inbox/Receipts".');
     expect(denied.message).not.toContain('private');
+  });
+});
+
+describe('OutlookProvider lost connections', () => {
+  function connectionError(code: string, message: string): TypeError {
+    return new TypeError('fetch failed', { cause: Object.assign(new Error(message), { code }) });
+  }
+
+  const inboxMessage = {
+    id: 'message-1',
+    conversationId: 'thread-1',
+    parentFolderId: 'folder-inbox',
+    subject: 'Report',
+    receivedDateTime: '2026-07-14T12:00:00Z',
+    isRead: false,
+  };
+
+  function listMock(failure: (attempt: number) => Response | Error | undefined) {
+    let attempts = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const folder = folderResponse(url);
+      if (folder) return folder;
+      if (url.pathname === '/v1.0/me/mailFolders/folder-inbox/messages') {
+        attempts += 1;
+        const failed = failure(attempts);
+        if (failed instanceof Error) throw failed;
+        return failed ?? json({ value: [inboxMessage] });
+      }
+      return json({ error: { code: 'ErrorItemNotFound', message: 'missing' } }, 404);
+    }) as unknown as typeof fetch;
+    return { fetchMock, attempts: () => attempts };
+  }
+
+  it('lists messages again after the connection resets', async () => {
+    const mock = listMock((attempt) => (attempt === 1 ? connectionError('ECONNRESET', 'read ECONNRESET') : undefined));
+
+    const page = await provider(mock.fetchMock).listMessages({ folder: 'inbox' });
+
+    expect(page.items.map((item) => item.id)).toEqual(['message-1']);
+    expect(mock.attempts()).toBe(2);
+  });
+
+  it('reads again when the connection closes while the response arrives', async () => {
+    const mock = listMock((attempt) => {
+      if (attempt > 1) return undefined;
+      const closed = new TypeError('terminated', {
+        cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+      });
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(closed);
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const page = await provider(mock.fetchMock).listMessages({ folder: 'inbox' });
+
+    expect(page.items.map((item) => item.id)).toEqual(['message-1']);
+    expect(mock.attempts()).toBe(2);
+  });
+
+  it('reports the reset after the last attempt', async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = listMock(() => connectionError('ECONNRESET', 'read ECONNRESET'));
+      const result = expect(provider(mock.fetchMock).listMessages({ folder: 'inbox' })).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { provider: 'outlook', phase: 'request', reason: 'connection_reset', ioCode: 'ECONNRESET' },
+      });
+      await vi.runAllTimersAsync();
+      await result;
+      expect(mock.attempts()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a socket that keeps closing as a connection reset', async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = listMock(
+        () =>
+          new TypeError('fetch failed', {
+            cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+          }),
+      );
+      const result = expect(provider(mock.fetchMock).listMessages({ folder: 'inbox' })).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { provider: 'outlook', phase: 'request', reason: 'connection_reset' },
+      });
+      await vi.runAllTimersAsync();
+      await result;
+      expect(mock.attempts()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes the access token again after its connection resets', async () => {
+    const mock = listMock(() => undefined);
+    const getAccessToken = vi
+      .fn()
+      .mockRejectedValueOnce(connectionError('ECONNRESET', 'read ECONNRESET'))
+      .mockResolvedValue('access-token');
+    const outlook = new OutlookProvider({
+      accountId: 'acct-1',
+      tokenProvider: { getAccessToken },
+      fetch: mock.fetchMock,
+    });
+
+    const page = await outlook.listMessages({ folder: 'inbox' });
+
+    expect(page.items.map((item) => item.id)).toEqual(['message-1']);
+    expect(mock.attempts()).toBe(1);
+  });
+
+  it('does not resend a read that the server refused', async () => {
+    const mock = listMock(() => connectionError('ECONNREFUSED', 'connect ECONNREFUSED'));
+
+    await expect(provider(mock.fetchMock).listMessages({ folder: 'inbox' })).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      failure: { reason: 'connection_refused' },
+    });
+    expect(mock.attempts()).toBe(1);
+  });
+
+  it('does not resend a move after the connection resets', async () => {
+    let moves = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const folder = folderResponse(url);
+      if (folder) return folder;
+      if (url.pathname === '/v1.0/me/messages/message-1/move') {
+        moves += 1;
+        throw connectionError('ECONNRESET', 'read ECONNRESET');
+      }
+      if ((init?.method ?? 'GET') === 'GET') return json(inboxMessage);
+      return json({ error: { code: 'ErrorItemNotFound', message: 'missing' } }, 404);
+    }) as unknown as typeof fetch;
+
+    await expect(provider(fetchMock).modify(['message-1'], 'trash')).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      failure: { reason: 'connection_reset' },
+    });
+    expect(moves).toBe(1);
+  });
+
+  it('keeps updating a draft when a resent attachment removal finds the attachment gone', async () => {
+    let removals = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? 'GET';
+      const folder = folderResponse(url);
+      if (folder) return folder;
+      if (url.pathname === '/v1.0/me/messages/draft-1') {
+        return json({
+          id: 'draft-1',
+          conversationId: 'thread-1',
+          parentFolderId: 'folder-drafts',
+          subject: 'Draft',
+          createdDateTime: '2026-07-14T12:00:00Z',
+          isDraft: true,
+        });
+      }
+      if (url.pathname === '/v1.0/me/messages/draft-1/attachments') return json({ value: [{ id: 'attachment-1' }] });
+      if (url.pathname === '/v1.0/me/messages/draft-1/attachments/attachment-1' && method === 'DELETE') {
+        removals += 1;
+        if (removals === 1) throw connectionError('ECONNRESET', 'read ECONNRESET');
+        return json({ error: { code: 'ErrorItemNotFound', message: 'missing' } }, 404);
+      }
+      return json({ error: { code: 'ErrorItemNotFound', message: `${method} ${url.pathname}` } }, 404);
+    }) as unknown as typeof fetch;
+
+    await expect(provider(fetchMock).updateDraft('draft-1', { body: { text: 'Hello' } })).resolves.toMatchObject({
+      id: 'draft-1',
+    });
+    expect(removals).toBe(2);
   });
 });
