@@ -55,7 +55,7 @@ import {
   type SendResult,
   type Thread,
 } from '@fluxmail/core';
-import { GraphHttpError, isRetryableGraphError, toEmailError } from './errors.js';
+import { GraphHttpError, isLostConnection, isRetryableGraphError, toEmailError } from './errors.js';
 import { parseGraphAttachment, parseGraphMessage, toGraphRecipients } from './parse.js';
 import { toGraphQuery } from './query.js';
 import type { GraphAttachment, GraphCategory, GraphCollection, GraphFolder, GraphMessage } from './types.js';
@@ -486,9 +486,11 @@ export class OutlookProvider implements EmailProvider {
         throw error;
       } catch (error) {
         lastError = error;
+        // A request that changes mail may have been applied before its connection dropped.
         const retryable =
-          isRetryableGraphError(error) && (!options.nonIdempotent || (error as GraphHttpError).status === 429);
-        if (!retryable || attempt === MAX_RETRIES) break;
+          (isRetryableGraphError(error) && (!options.nonIdempotent || (error as GraphHttpError).status === 429)) ||
+          (!options.nonIdempotent && isLostConnection(error));
+        if (!retryable || attempt === MAX_RETRIES || options.signal?.aborted) break;
         const retryAfterMs = (error as GraphHttpError).retryAfterMs;
         await sleep(retryAfterMs ?? 250 * 2 ** attempt, options.signal);
       }
@@ -1364,7 +1366,10 @@ export class OutlookProvider implements EmailProvider {
             {
               method: 'DELETE',
             },
-          ),
+          ).catch((error: unknown) => {
+            // A resent removal finds the attachment already gone.
+            if (!(error instanceof EmailError && error.code === 'not_found')) throw error;
+          }),
         ),
     );
     for (const attachment of attachments) await this.addAttachment(messageId, attachment);
