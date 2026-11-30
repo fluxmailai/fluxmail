@@ -9,11 +9,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 ### Fixed
 
 - [MCP / CLI / REST] Retry Outlook reads, token refreshes and repeatable updates after a connection reset. If Outlook completed a folder rename or attachment removal before the reset, report it as done ([#364](https://github.com/fluxmailai/fluxmail/pull/364))
-- [MCP / CLI / REST] Report `rate_limited` when an IMAP account's SMTP server replies with a temporary 4xx refusal during the greeting, before any mail is sent. Fluxmail retries a scheduled send after a delay ([#359](https://github.com/fluxmailai/fluxmail/pull/359))
-- [MCP / CLI / REST] Skip duplicate error reports when a send or forward with the same idempotency key returns a stored outcome. Anonymous telemetry marks the replay, and the REST response includes `Idempotency-Replayed: true` ([#357](https://github.com/fluxmailai/fluxmail/pull/357))
+- [MCP / CLI / REST] Report `rate_limited` when an IMAP account's SMTP server replies with a temporary 4xx refusal in its greeting or in response to `EHLO`, `HELO` or `LHLO`. No mail has been sent at that point, so Fluxmail retries scheduled sends after a delay ([#359](https://github.com/fluxmailai/fluxmail/pull/359))
+- [MCP / CLI / REST] Skip duplicate error reports when a retry with the same idempotency key returns the same send or forward outcome. Self-hosted Fluxmail marks the replay in anonymous telemetry and returns `Idempotency-Replayed: true` in the REST response ([#357](https://github.com/fluxmailai/fluxmail/pull/357))
 - [MCP / CLI / REST] Cancel a draft's pending send when the draft is deleted through Fluxmail, so the scheduler doesn't try to send it later ([#356](https://github.com/fluxmailai/fluxmail/pull/356))
 - [MCP / CLI / REST] Accept IMAP servers that advertise an extremely large upload limit without treating it as zero ([#361](https://github.com/fluxmailai/fluxmail/pull/361))
-- [MCP] Return a readable OAuth error when the server rejects an expired or revoked refresh token, so the client can discard the token and prompt for sign-in ([#360](https://github.com/fluxmailai/fluxmail/pull/360))
 
 ## [0.33.1] - 2026-11-23
 
