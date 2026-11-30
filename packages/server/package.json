@@ -88,7 +88,7 @@
     "mime-types": "^3.0.2",
     "nodemailer": "^10.6.1",
     "postal-mime": "^4.2.1",
-    "posthog-node": "^5.74.0",
+    "posthog-node": "^6.0.6",
     "smol-toml": "^1.9.1",
     "unpdf": "2.2.1",
     "update-notifier": "7.3.1",
