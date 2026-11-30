@@ -2271,6 +2271,24 @@ describe('OutlookProvider folder renaming', () => {
     expect(error).toMatchObject({ message: 'A folder named "Hidden" already exists. Choose another name.' });
   });
 
+  it('reports a rename as done when Graph applied it before the connection reset', async () => {
+    const { outlook, tree, refusePatch } = graph([{ id: 'folder-receipts', displayName: 'Receipts' }]);
+    refusePatch
+      .mockImplementationOnce((id) => {
+        tree.find((folder) => folder.id === id)!.displayName = 'Invoices';
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+        });
+      })
+      .mockReturnValueOnce(json({ error: { code: 'ErrorFolderExists', message: 'private exists' } }, 409));
+
+    await expect(outlook.renameFolder('Receipts', 'Invoices')).resolves.toMatchObject({
+      folder: { id: 'folder-receipts', name: 'Invoices' },
+      previous: { name: 'Receipts' },
+    });
+    expect(refusePatch).toHaveBeenCalledTimes(2);
+  });
+
   it('returns the folder unchanged when the name is the one it has', async () => {
     const { outlook, patches } = graph([{ id: 'folder-receipts', displayName: 'Receipts' }]);
 
@@ -2609,6 +2627,45 @@ describe('OutlookProvider lost connections', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reports a socket that keeps closing as a connection reset', async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = listMock(
+        () =>
+          new TypeError('fetch failed', {
+            cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+          }),
+      );
+      const result = expect(provider(mock.fetchMock).listMessages({ folder: 'inbox' })).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { provider: 'outlook', phase: 'request', reason: 'connection_reset' },
+      });
+      await vi.runAllTimersAsync();
+      await result;
+      expect(mock.attempts()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes the access token again after its connection resets', async () => {
+    const mock = listMock(() => undefined);
+    const getAccessToken = vi
+      .fn()
+      .mockRejectedValueOnce(connectionError('ECONNRESET', 'read ECONNRESET'))
+      .mockResolvedValue('access-token');
+    const outlook = new OutlookProvider({
+      accountId: 'acct-1',
+      tokenProvider: { getAccessToken },
+      fetch: mock.fetchMock,
+    });
+
+    const page = await outlook.listMessages({ folder: 'inbox' });
+
+    expect(page.items.map((item) => item.id)).toEqual(['message-1']);
+    expect(mock.attempts()).toBe(1);
   });
 
   it('does not resend a read that the server refused', async () => {

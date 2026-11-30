@@ -486,10 +486,16 @@ export class OutlookProvider implements EmailProvider {
         throw error;
       } catch (error) {
         lastError = error;
-        // A request that changes mail may have been applied before its connection dropped.
+        // A request that changes mail may have been applied before its connection dropped. A token refresh
+        // runs before the request is sent, so it can be repeated for any request.
+        const tokenRefreshLost =
+          error instanceof EmailError &&
+          error.failure?.phase === 'token_refresh' &&
+          error.failure.reason === 'connection_reset';
         const retryable =
           (isRetryableGraphError(error) && (!options.nonIdempotent || (error as GraphHttpError).status === 429)) ||
-          (!options.nonIdempotent && isLostConnection(error));
+          (!options.nonIdempotent && isLostConnection(error)) ||
+          tokenRefreshLost;
         if (!retryable || attempt === MAX_RETRIES || options.signal?.aborted) break;
         const retryAfterMs = (error as GraphHttpError).retryAfterMs;
         await sleep(retryAfterMs ?? 250 * 2 ** attempt, options.signal);
@@ -798,10 +804,13 @@ export class OutlookProvider implements EmailProvider {
     } catch (error) {
       if (!(error instanceof EmailError)) throw error;
       if (error.code === 'not_found') throw new FolderNotFoundError(requested);
-      // Graph refuses a name that is already taken, including by a folder it hides from folder lists.
-      if (error.failure?.httpStatus === 409) throw folderNameTaken(newName, error.failure);
-      // Graph also refuses folders Outlook keeps for itself, such as Outbox, which have no role here.
-      if (error.code === 'invalid_request' || error.code === 'permission_denied') {
+      // Graph refuses a name that is already taken, including by a folder it hides from folder lists. A rename
+      // sent again after its connection reset can find the folder already renamed.
+      if (error.failure?.httpStatus === 409) {
+        updated = await this.request<GraphFolder>(`${path}?$select=id,displayName`).catch(() => undefined);
+        if (updated?.displayName !== leaf) throw folderNameTaken(newName, error.failure);
+      } else if (error.code === 'invalid_request' || error.code === 'permission_denied') {
+        // Graph also refuses folders Outlook keeps for itself, such as Outbox, which have no role here.
         const reason =
           error.code === 'permission_denied'
             ? 'It may be a folder Outlook keeps for its own use, or this connection may not allow changing folders.'
@@ -811,8 +820,7 @@ export class OutlookProvider implements EmailProvider {
           error.failure,
           error.code,
         );
-      }
-      throw error;
+      } else throw error;
     } finally {
       this.folderCache = undefined;
     }

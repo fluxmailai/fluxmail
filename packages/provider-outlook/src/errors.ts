@@ -51,7 +51,10 @@ export function toEmailError(err: unknown, phase: FailurePhase = 'request'): Ema
     provider: 'outlook',
     phase,
     ...(graph.status !== undefined ? { httpStatus: graph.status } : {}),
-    ...(networkFailure(err) ?? { reason: graph.status !== undefined ? 'http_error' : 'other' }),
+    ...(networkFailure(err) ??
+      (isLostConnection(err)
+        ? { reason: 'connection_reset' }
+        : { reason: graph.status !== undefined ? 'http_error' : 'other' })),
   };
   if (graph.status === 401 || /InvalidAuthenticationToken|invalid_grant/i.test(graph.code ?? message)) {
     return new EmailError(
