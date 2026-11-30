@@ -1234,6 +1234,130 @@ describe('OutlookProvider', () => {
     ).toHaveLength(3);
   });
 
+  it.each([
+    { action: { addLabels: ['Customer'] }, initial: [], expected: ['Customer', 'Later'], applied: true },
+    { action: { removeLabels: ['Customer'] }, initial: ['Customer'], expected: ['Later'], applied: true },
+    { action: { addLabels: ['Customer'] }, initial: [], expected: ['Later', 'Customer'], applied: false },
+    { action: { removeLabels: ['Customer'] }, initial: ['Customer'], expected: ['Later'], applied: false },
+  ])(
+    'preserves concurrent categories after a reset ($action, applied=$applied)',
+    async ({ action, initial, expected, applied }) => {
+      let categories: string[] = [...initial];
+      let writes = 0;
+      const outlook = provider(async (input, init) => {
+        if (String(input).includes('/masterCategories')) return json({ value: [] });
+        if (init?.method !== 'PATCH') return json({ categories, '@odata.etag': `W/"${writes}"` });
+        expect(new Headers(init.headers).get('if-match')).toBe(`W/"${writes}"`);
+        const patch = JSON.parse(String(init.body)) as { categories: string[] };
+        writes++;
+        if (writes === 1) {
+          if (applied) categories = patch.categories;
+          categories.push('Later');
+          throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+        }
+        categories = patch.categories;
+        return new Response(null, { status: 204 });
+      });
+
+      await outlook.modify(['message-1'], action);
+      expect(categories).toEqual(expected);
+      expect(writes).toBe(applied ? 1 : 2);
+    },
+  );
+
+  it('uses the latest message version when a category changes between read and write', async () => {
+    let categories = ['Existing'];
+    let version = 1;
+    const writes: string[][] = [];
+    const outlook = provider(async (input, init) => {
+      if (String(input).includes('/masterCategories')) return json({ value: [] });
+      if (init?.method !== 'PATCH') return json({ categories, '@odata.etag': `W/"${version}"` });
+      const patch = JSON.parse(String(init.body)) as { categories: string[] };
+      writes.push(patch.categories);
+      if (writes.length === 1) {
+        categories.push('Later');
+        version++;
+      }
+      if (new Headers(init.headers).get('if-match') !== `W/"${version}"`) return json({}, 412);
+      categories = patch.categories;
+      return new Response(null, { status: 204 });
+    });
+
+    await outlook.modify(['message'], { addLabels: ['Requested'] });
+    expect(writes).toEqual([
+      ['Existing', 'Requested'],
+      ['Existing', 'Later', 'Requested'],
+    ]);
+    expect(categories).toEqual(['Existing', 'Later', 'Requested']);
+  });
+
+  it.each([true, false])(
+    'checks whether a final ambiguous category write took effect (applied=%s)',
+    async (applied) => {
+      let writes = 0;
+      let reads = 0;
+      let categories: string[] = [];
+      const outlook = provider(async (input, init) => {
+        if (String(input).includes('/masterCategories')) return json({ value: [] });
+        if (init?.method !== 'PATCH') {
+          reads++;
+          return json({ categories, '@odata.etag': 'W/"1"' });
+        }
+        if (++writes < 4) return json({}, 429, { 'retry-after': '0' });
+        if (applied) categories = ['Customer'];
+        throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+      });
+
+      const change = outlook.modify(['message'], { addLabels: ['Customer'] });
+      if (applied) await change;
+      else await expect(change).rejects.toMatchObject({ code: 'provider_unavailable' });
+      expect(writes).toBe(4);
+      expect(reads).toBe(2);
+    },
+  );
+
+  it('reports a temporary failure when every category write has a version conflict', async () => {
+    let writes = 0;
+    const outlook = provider(async (input, init) => {
+      if (String(input).includes('/masterCategories')) return json({ value: [] });
+      if (init?.method !== 'PATCH') return json({ categories: [], '@odata.etag': `W/"${writes}"` });
+      writes++;
+      return json({}, 412, { 'retry-after': '0' });
+    });
+    await expect(outlook.modify(['message'], { addLabels: ['Requested'] })).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      failure: { httpStatus: 412 },
+    });
+    expect(writes).toBe(4);
+  });
+
+  it('renews access once when a category PATCH is rejected', async () => {
+    let expired = false;
+    let token = 'old';
+    let renewals = 0;
+    const outlook = new OutlookProvider({
+      accountId: 'fixture',
+      tokenProvider: {
+        getAccessToken: async (forceRefresh) => {
+          if (forceRefresh) {
+            expect(++renewals).toBe(1);
+            token = 'fresh';
+          }
+          return token;
+        },
+      },
+      fetch: async (input, init) => {
+        if (String(input).includes('/masterCategories')) return json({ value: [] });
+        if (init?.method === 'PATCH') expired = true;
+        if (expired && new Headers(init?.headers).get('authorization') === 'Bearer old') return json({}, 401);
+        return init?.method === 'PATCH' ? new Response(null, { status: 204 }) : json({ categories: [] });
+      },
+    });
+
+    await outlook.modify(['message'], { addLabels: ['Requested'] });
+    expect(renewals).toBe(1);
+  });
+
   it('matches accented folder and category names in either Unicode form', async () => {
     // Outlook for Mac can save an accented name with a combining accent.
     const meetings = { id: 'folder-meetings', displayName: 'Réunions'.normalize('NFD'), childFolderCount: 0 };

@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP / CLI / REST] Keep category edits made in Outlook while Fluxmail retries adding or removing a message label.
+
 ## [0.33.2] - 2026-11-30
 
 ### Fixed
