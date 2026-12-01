@@ -96,7 +96,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/node": "2.1.2",
-    "@types/better-sqlite3": "^7.6.13",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/mime-types": "^3.0.1",
     "@types/node": "^26.6.6",
     "@types/update-notifier": "6.0.9"
