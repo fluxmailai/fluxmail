@@ -2,8 +2,8 @@
   "name": "fluxmail",
   "description": "Fluxmail plugins for Claude Code and Codex.",
   "owner": {
-    "name": "Richard Chu",
-    "url": "https://github.com/churichard"
+    "name": "Fluxmail LLC",
+    "url": "https://fluxmail.ai"
   },
   "plugins": [
     {
