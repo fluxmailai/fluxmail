@@ -14,7 +14,7 @@ Fluxmail is a self-hosted email MCP server with a versioned REST API and CLI, su
 - 🧵 Fetch complete messages and threads, work across several mailboxes, and download attachments.
 - ✉️ Attach files, preview a message before sending it, and send from an existing Gmail, Outlook, or IMAP alias.
 - 🗂️ Mark mail as read, star or archive it, move it between folders, and send it to Trash or restore it.
-- 📁 Create, rename, move, and delete folders, and create, apply, or delete Gmail labels and Outlook categories.
+- 📁 Create, rename, move, and delete folders, and manage Gmail labels and Outlook categories.
 - 🔐 Limit each client to selected mailboxes and actions with permission profiles or custom policies.
 - 👥 Add members and choose which mailboxes each can access on Business and Enterprise plans.
 - 🏠 Run Fluxmail locally or in Docker while keeping its database and encrypted provider credentials on your infrastructure.
