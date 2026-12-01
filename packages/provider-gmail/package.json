@@ -32,7 +32,7 @@
   "dependencies": {
     "@googleapis/gmail": "^22.1.0",
     "googleapis-common": "9.3.1",
-    "https-proxy-agent": "^7.0.6",
+    "https-proxy-agent": "^9.1.0",
     "iconv-lite": "^0.7.3"
   },
   "peerDependencies": {
