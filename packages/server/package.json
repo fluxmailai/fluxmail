@@ -81,7 +81,7 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@node-rs/argon2": "2.2.2",
     "better-sqlite3": "^13.2.0",
-    "commander": "^13.1.0",
+    "commander": "^15.1.0",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.20",
     "imapflow": "^2.12.2",
