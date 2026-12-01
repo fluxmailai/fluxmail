@@ -1,8 +1,9 @@
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   extends: ['config:best-practices', 'schedule:weekly', 'group:allNonMajor'],
-  // Dev dependencies keep the ranges used across the workspace, and actions
-  // and Docker images keep their version tags.
+  // Dev dependencies keep the ranges used across the workspace, and Docker
+  // images and GitHub's own actions keep their version tags. Third-party
+  // actions are pinned to commit SHAs by hand.
   ignorePresets: [':pinDevDependencies', 'docker:pinDigests', 'helpers:pinGitHubActionDigests'],
   labels: ['dependencies'],
   semanticCommits: 'enabled',
