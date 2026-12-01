@@ -31,6 +31,15 @@
       minimumReleaseAge: '7 days',
     },
     {
+      // Minor and patch action updates share one pull request, and major
+      // updates share another. Versions passed to actions, such as pnpm's,
+      // stay with the dependencies they match.
+      matchManagers: ['github-actions'],
+      matchDepTypes: ['action'],
+      groupName: 'GitHub Actions',
+      groupSlug: 'github-actions',
+    },
+    {
       // These match the minimum Node.js version we promise users.
       matchDepNames: ['node'],
       matchDepTypes: ['engines', 'uses-with'],
