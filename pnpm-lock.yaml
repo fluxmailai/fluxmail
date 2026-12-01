@@ -222,8 +222,8 @@ importers:
         specifier: ^26.6.6
         version: 26.6.6
       commander:
-        specifier: ^13.1.0
-        version: 13.1.0
+        specifier: ^15.1.0
+        version: 15.1.0
       oxfmt:
         specifier: ^0.79.0
         version: 0.79.0
@@ -354,8 +354,8 @@ importers:
         specifier: ^13.2.0
         version: 13.2.0
       commander:
-        specifier: ^13.1.0
-        version: 13.1.0
+        specifier: ^15.1.0
+        version: 15.1.0
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/better-sqlite3@7.6.13)(better-sqlite3@13.2.0)
@@ -1447,6 +1447,10 @@ packages:
   commander@13.1.0:
     resolution: {integrity: sha512-/rFeCpNJQbhSZjGVwO9RFV3xPqbnERS8MmIQzCtD/zl6gpJuV/bMLuN92oG3F7d8oDEHHRrujSXNUr8fpjntKw==}
     engines: {node: '>=18'}
+
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
+    engines: {node: '>=22.12.0'}
 
   config-chain@1.1.13:
     resolution: {integrity: sha512-qj+f8APARXHrM0hraqXYb2/bOVSV4PvJQlNZ/DVj0QrmNM2q2euizkeuVckQ57J+W0mRH6Hvi+k50M4Jul2VRQ==}
@@ -3093,6 +3097,8 @@ snapshots:
   color-name@1.1.4: {}
 
   commander@13.1.0: {}
+
+  commander@15.1.0: {}
 
   config-chain@1.1.13:
     dependencies:
