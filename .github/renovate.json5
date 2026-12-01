@@ -38,6 +38,16 @@
       matchDepTypes: ['action'],
       groupName: 'GitHub Actions',
       groupSlug: 'github-actions',
+      // Release workflows hold publishing credentials, so new versions wait as
+      // npm packages do.
+      minimumReleaseAge: '7 days',
+    },
+    {
+      // A pinned version that now points at a different commit means its tag
+      // moved, which is how compromised actions spread.
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['digest'],
+      enabled: false,
     },
     {
       // These match the minimum Node.js version we promise users.
