@@ -2715,6 +2715,26 @@ describe('OutlookProvider lost connections', () => {
     expect(mock.attempts()).toBe(2);
   });
 
+  it('gets a message again after the connection resets', async () => {
+    const reset = new Set<string>();
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      // The first message read and the first folder list each lose their connection.
+      const key = url.pathname === '/v1.0/me/messages/message-1' ? 'message' : url.pathname;
+      if ((key === 'message' || key === '/v1.0/me/mailFolders') && !reset.has(key)) {
+        reset.add(key);
+        throw connectionError('ECONNRESET', 'read ECONNRESET');
+      }
+      if (key === 'message') return json({ ...inboxMessage, body: { contentType: 'text', content: 'Hi' } });
+      return folderResponse(url) ?? json({ error: { code: 'ErrorItemNotFound', message: 'missing' } }, 404);
+    }) as unknown as typeof fetch;
+
+    const message = await provider(fetchMock).getMessage('message-1');
+
+    expect(message).toMatchObject({ id: 'message-1', folder: { role: 'inbox' }, subject: 'Report' });
+    expect([...reset]).toEqual(['message', '/v1.0/me/mailFolders']);
+  });
+
   it('reads again when the connection closes while the response arrives', async () => {
     const mock = listMock((attempt) => {
       if (attempt > 1) return undefined;
