@@ -1,7 +1,9 @@
 import { defineConfig } from 'vitest/config';
 
-// Tests that start CLI or server processes, or talk to GreenMail, take most of
-// the suite's time. CI runs each project on its own runner.
+// CI runs each project on its own runner, and starts GreenMail only for the
+// integration project. Files go to a project by name, so a test that needs
+// GreenMail must end in Integration.test.ts. The slow end-to-end files end in
+// E2E.test.ts.
 const integration = ['test/**/*E2E.test.ts', 'test/**/*Integration.test.ts'];
 
 export default defineConfig({

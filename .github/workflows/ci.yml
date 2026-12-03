@@ -54,8 +54,8 @@ jobs:
         run: pnpm docs:check
 
   # The suites run on separate runners at the same time. The server's
-  # integration project holds the tests that start processes or use GreenMail
-  # (see packages/server/vitest.config.ts).
+  # integration project holds the files named *E2E.test.ts and
+  # *Integration.test.ts (see packages/server/vitest.config.ts).
   test:
     name: Test (${{ matrix.part }})
     runs-on: ubuntu-latest
@@ -106,7 +106,7 @@ jobs:
 
   # The ruleset requires a check named "Build and test". This job reports it, and
   # fails unless every check and test job passed. It also runs when a run is
-  # cancelled, so a cancelled run can't leave the required check skipped.
+  # cancelled, because GitHub counts a skipped required check as passing.
   result:
     name: Build and test
     needs: [checks, test]
