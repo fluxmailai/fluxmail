@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Build and test
+    name: Lint and check generated files
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -47,20 +47,83 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Typecheck
+        run: pnpm typecheck
+
       - name: Check shared MCP tool contract
         run: pnpm contract:check
 
       - name: Check public docs
         run: pnpm docs:check
 
+  # The suites run on separate runners at the same time. The server's
+  # integration project holds the files named *E2E.test.ts and
+  # *Integration.test.ts (see packages/server/vitest.config.ts).
+  test:
+    name: Test (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: packages
+            greenmail: true
+            command: pnpm -r --filter '!fluxmail' test && pnpm exec vitest run scripts/*.test.ts
+          - part: server unit
+            greenmail: false
+            command: pnpm --filter fluxmail exec vitest run --project unit
+          - part: server integration
+            greenmail: true
+            command: pnpm --filter fluxmail exec vitest run --project integration
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Tests import the built packages and run the built CLI.
+      - name: Build
+        run: pnpm build
+
       - name: Start GreenMail
+        if: matrix.greenmail
         uses: ./.github/actions/greenmail
 
       - name: Test
-        run: pnpm test
+        run: ${{ matrix.command }}
         env:
           GREENMAIL_HOST: 127.0.0.1
           NODE_TLS_REJECT_UNAUTHORIZED: 0
+
+  # The ruleset requires a check named "Build and test". This job reports it, and
+  # fails unless every check and test job passed. It also runs when a run is
+  # cancelled, because GitHub counts a skipped required check as passing.
+  result:
+    name: Build and test
+    needs: [checks, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every check and test to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
 
   docker:
     name: Build Docker image
