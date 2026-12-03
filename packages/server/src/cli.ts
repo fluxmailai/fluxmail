@@ -32,7 +32,8 @@ import { oauthIssuer } from './http/oauth.js';
 import { buildMcpServer, type BuildMcpServerOptions } from './mcp/buildServer.js';
 import { runLoopbackFlow } from './accounts/googleAuth.js';
 import type { LoopbackFlowOptions, OAuthAuthUrlContext } from './accounts/oauthCallback.js';
-import { imapProviderForEmail, imapProviderForName, signInProviderFor } from './accounts/mailProviders.js';
+import { imapProviderForName } from './accounts/mailProviders.js';
+import { addressSignInProvider, emailMailProvider } from '@fluxmail/core/mail-providers';
 import { runMicrosoftLoopbackFlow } from './accounts/microsoftAuth.js';
 import {
   assertHostedConnectionReady,
@@ -565,10 +566,10 @@ interface ImapServerChoice {
 function resolveImapServers(email: string, opts: AddAccountOptions, command: Command): ImapServerChoice {
   let { imapHost, smtpHost, imapPort, smtpPort } = opts;
   if (imapHost && smtpHost) return { imapHost, imapPort, smtpHost, smtpPort };
-  const known = imapProviderForEmail(email);
+  const known = emailMailProvider(email);
   if (!known) {
-    const signIn = signInProviderFor(email);
-    if (signIn?.provider === 'gmail') {
+    const signIn = addressSignInProvider(email);
+    if (signIn?.id === 'gmail') {
       throw new EmailError(
         'invalid_request',
         'Gmail mailboxes connect through Google sign-in. Run "fluxmail accounts add gmail" instead, ' +

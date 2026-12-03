@@ -64,6 +64,7 @@ When a change touches any of these, check Cloud before finishing:
 - mail scopes, presets, or which scope a tool or action needs
 - `@fluxmail/core` provider behavior or exports
 - member roles, mailbox sharing, or credential reach (`@fluxmail/core/access`; see `docs/access-contract.md`)
+- known IMAP providers, their servers, or which addresses connect through Google or Microsoft sign-in (`@fluxmail/core/mail-providers`)
 
 The shared contract is `@fluxmail/core/mcp` (`packages/core/src/mcp/`); see `docs/mcp-tool-contract.md`. Cloud's tool snapshot is `services/cloud/src/__tests__/fixtures/mcp-contract.json` in fluxmail-web. Read it with `gh api repos/fluxmailai/fluxmail-web/contents/services/cloud/src/__tests__/fixtures/mcp-contract.json --jq .content | base64 --decode`, or ask the user if you don't have access.
 

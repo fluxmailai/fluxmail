@@ -24,6 +24,10 @@
       "types": "./dist/access/index.d.ts",
       "default": "./dist/access/index.js"
     },
+    "./mail-providers": {
+      "types": "./dist/mailProviders.d.ts",
+      "default": "./dist/mailProviders.js"
+    },
     "./mcp/pdf": {
       "types": "./dist/mcp/pdf.d.ts",
       "default": "./dist/mcp/pdf.js"

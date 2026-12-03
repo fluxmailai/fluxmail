@@ -26,6 +26,8 @@ A user who clicks Send on the card and then tells the assistant to send would se
 
 Member roles, mailbox sharing and credential reach are in `@fluxmail/core/access`; see [the shared access contract](access-contract.md).
 
+The IMAP providers whose servers both products fill in, and the addresses and servers that should connect through Google or Microsoft sign-in instead, are in `@fluxmail/core/mail-providers`. It imports nothing, so Cloud's dashboard bundles it for the browser. Provider names, password wording and help links are shared, so a change there reaches both products. App password steps, link labels and error messages stay in each product.
+
 `get_status` is self-hosted only, and Cloud's `get_connection_status` is Cloud only. Neither is in the contract.
 
 ## Sources
