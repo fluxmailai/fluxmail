@@ -31,12 +31,12 @@ fluxmail accounts add <provider> [options]
 | `--hosted` | No | Use FLUXMAIL_PUBLIC_URL for the OAuth callback | None |
 | `--email <address>` | No | Mailbox address (required for IMAP) | None |
 | `--display-name <name>` | No | Sender name for IMAP messages | None |
-| `--imap-host <host>` | No | IMAP server hostname | None |
+| `--imap-host <host>` | No | IMAP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail | None |
 | `--imap-port <port>` | No | IMAP server port | `993` |
 | `--imap-security <mode>` | No | IMAP security: tls or starttls; defaults to tls on port 993, otherwise starttls | None |
 | `--imap-user <user>` | No | IMAP username; defaults to the mailbox address | None |
 | `--imap-password-env <name>` | No | Read the IMAP password from this environment variable | None |
-| `--smtp-host <host>` | No | SMTP server hostname | None |
+| `--smtp-host <host>` | No | SMTP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail | None |
 | `--smtp-port <port>` | No | SMTP server port | `587` |
 | `--smtp-security <mode>` | No | SMTP security: tls or starttls; defaults to tls on port 465, otherwise starttls | None |
 | `--smtp-user <user>` | No | SMTP username; defaults to the IMAP username | None |
@@ -46,4 +46,5 @@ fluxmail accounts add <provider> [options]
 | `--trash-folder <path>` | No | Trash mailbox path | None |
 | `--archive-folder <path>` | No | Archive mailbox path | None |
 | `--spam-folder <path>` | No | Spam mailbox path | None |
+| `--save-sent` | No | Append SMTP submissions to the Sent folder; the default except for Yahoo Mail and AOL Mail | None |
 | `--no-save-sent` | No | Do not append SMTP submissions to the Sent folder | None |

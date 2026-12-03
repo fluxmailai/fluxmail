@@ -35,6 +35,7 @@ import {
   oauthAppKind,
   type ConnectionStage,
 } from '../accounts/telemetry.js';
+import { oauthProviderErrorMessage, type OAuthProviderErrorKind } from '../accounts/oauthCallback.js';
 import { accessMemberLookup, findMember } from '../storage/members.js';
 import { createRestApi } from './rest.js';
 import { createOAuthRoutes, mcpAuthenticateChallenge } from './oauth.js';
@@ -158,6 +159,7 @@ export function createApp(deps: AppDeps): Hono<{ Bindings: HttpBindings }> {
       httpStatus?: number;
       linked?: boolean;
       stage?: ConnectionStage;
+      oauthError?: OAuthProviderErrorKind;
     } = {},
   ): void => {
     captureOperation(telemetry, {
@@ -172,6 +174,7 @@ export function createApp(deps: AppDeps): Hono<{ Bindings: HttpBindings }> {
           reauthorize: details.reauthorize ?? false,
           flow: 'hosted',
           oauthApp: oauthAppKind(provider, details.clientId),
+          ...(details.oauthError ? { oauthError: details.oauthError } : {}),
           ...(details.stage ? { stage: details.stage } : details.linked ? { stage: 'complete' as const } : {}),
         }),
         ...(outcome === 'error'
@@ -574,11 +577,17 @@ export function createApp(deps: AppDeps): Hono<{ Bindings: HttpBindings }> {
     const state = c.req.query('state');
     const pending = state ? googleOauthStates.get(state) : undefined;
     let connectionStage: ConnectionStage = 'oauth_prepare';
-    const failConnection = (errorCode: string, message: string, status: 400 | 500) => {
+    const failConnection = (
+      errorCode: string,
+      message: string,
+      status: 400 | 500,
+      oauthError?: OAuthProviderErrorKind,
+    ) => {
       captureHostedConnection('gmail', startedAt, 'error', {
         errorCode,
         httpStatus: status,
         stage: connectionStage,
+        ...(oauthError ? { oauthError } : {}),
         reauthorize: pending?.intent?.reauthorizeAccountId !== undefined,
         clientId: pending?.oauthClient.clientId,
       });
@@ -594,7 +603,10 @@ export function createApp(deps: AppDeps): Hono<{ Bindings: HttpBindings }> {
     }
     googleOauthStates.delete(state);
     const error = c.req.query('error');
-    if (error) return failConnection('provider_error', `Google returned an error: ${error}`, 400);
+    if (error) {
+      const failure = oauthProviderErrorMessage('Google', error, c.req.query('error_description'));
+      return failConnection('provider_error', failure.message, 400, failure.kind);
+    }
     const code = c.req.query('code');
     if (!code) return failConnection('missing_code', 'Missing code parameter.', 400);
 
@@ -728,11 +740,17 @@ export function createApp(deps: AppDeps): Hono<{ Bindings: HttpBindings }> {
     const state = c.req.query('state');
     const pending = state ? microsoftOauthStates.get(state) : undefined;
     let connectionStage: ConnectionStage = 'oauth_prepare';
-    const failConnection = (errorCode: string, message: string, status: 400 | 500) => {
+    const failConnection = (
+      errorCode: string,
+      message: string,
+      status: 400 | 500,
+      oauthError?: OAuthProviderErrorKind,
+    ) => {
       captureHostedConnection('outlook', startedAt, 'error', {
         errorCode,
         httpStatus: status,
         stage: connectionStage,
+        ...(oauthError ? { oauthError } : {}),
         reauthorize: pending?.intent?.reauthorizeAccountId !== undefined,
         clientId: pending?.oauthClient.clientId,
       });
@@ -749,11 +767,8 @@ export function createApp(deps: AppDeps): Hono<{ Bindings: HttpBindings }> {
     microsoftOauthStates.delete(state);
     const error = c.req.query('error');
     if (error) {
-      return failConnection(
-        'provider_error',
-        `Microsoft returned an error: ${c.req.query('error_description') ?? error}`,
-        400,
-      );
+      const failure = oauthProviderErrorMessage('Microsoft', error, c.req.query('error_description'));
+      return failConnection('provider_error', failure.message, 400, failure.kind);
     }
     const code = c.req.query('code');
     if (!code) return failConnection('missing_code', 'Missing code parameter.', 400);

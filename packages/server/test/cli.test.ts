@@ -1079,6 +1079,133 @@ describe('CLI telemetry', () => {
     expect(captured).not.toContain(requestId!);
   });
 
+  describe('IMAP servers for known providers', () => {
+    async function addImap(args: string[]) {
+      const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-cli-known-imap-'));
+      vi.stubEnv('FLUXMAIL_DATA_DIR', dataDir);
+      vi.stubEnv('FLUXMAIL_IMAP_PASSWORD_FOR_TEST', 'private-imap-password');
+      saveRemoteInstance('work', 'https://mail.example.com');
+      saveSessionToken('work', 'fms_private_session');
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errors: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation((line: string) => errors.push(line));
+      const bodies: Array<Record<string, unknown>> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: URL, init: RequestInit) => {
+          bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+          return new Response(JSON.stringify({ data: { account: { id: 'acct_remote', email: 'me@example.com' } } }), {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+          });
+        }),
+      );
+      const previousExitCode = process.exitCode;
+      process.exitCode = undefined;
+      try {
+        await createCliProgram({ telemetry: telemetrySpy().telemetry }).parseAsync([
+          'node',
+          'fluxmail',
+          '--no-update-notifier',
+          'accounts',
+          'add',
+          ...args,
+          '--imap-password-env',
+          'FLUXMAIL_IMAP_PASSWORD_FOR_TEST',
+        ]);
+        return { bodies, errors: errors.join('\n'), exitCode: process.exitCode };
+      } finally {
+        process.exitCode = previousExitCode;
+      }
+    }
+
+    it('fills in Yahoo servers and leaves the sent mail setting to the server', async () => {
+      const { bodies, errors, exitCode } = await addImap(['imap', '--email', 'me@yahoo.co.uk']);
+
+      expect(exitCode).toBeUndefined();
+      expect(bodies).toEqual([
+        expect.objectContaining({
+          imap: expect.objectContaining({
+            host: 'imap.mail.yahoo.com',
+            port: 993,
+            security: 'tls',
+            user: 'me@yahoo.co.uk',
+          }),
+          smtp: expect.objectContaining({ host: 'smtp.mail.yahoo.com', port: 465, security: 'tls' }),
+        }),
+      ]);
+      expect(bodies[0]).not.toHaveProperty('saveSent');
+      expect(errors).toBe("Using Yahoo Mail's imap.mail.yahoo.com:993 for IMAP and smtp.mail.yahoo.com:465 for SMTP.");
+    });
+
+    it('fills in iCloud servers but keeps a port and host the user passed', async () => {
+      const { bodies } = await addImap([
+        'imap',
+        '--email',
+        'me@icloud.com',
+        '--smtp-host',
+        'smtp.example.com',
+        '--imap-port',
+        '1993',
+      ]);
+
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatchObject({
+        imap: { host: 'imap.mail.me.com', port: 1993, security: 'starttls' },
+        smtp: { host: 'smtp.example.com', port: 587, security: 'starttls' },
+      });
+      expect(bodies[0]).not.toHaveProperty('saveSent');
+    });
+
+    it('names only the server it filled in and passes --save-sent through', async () => {
+      const { bodies, errors } = await addImap([
+        'imap',
+        '--email',
+        'me@aol.com',
+        '--smtp-host',
+        'smtp.relay.example',
+        '--save-sent',
+      ]);
+
+      expect(bodies[0]).toMatchObject({ imap: { host: 'imap.aol.com' }, smtp: { host: 'smtp.relay.example' } });
+      expect(bodies[0]).toMatchObject({ saveSent: true });
+      expect(errors).toBe("Using AOL Mail's imap.aol.com:993 for IMAP.");
+    });
+
+    it('passes an explicit --no-save-sent through', async () => {
+      const explicit = await addImap(['imap', '--email', 'me@fastmail.com', '--no-save-sent']);
+      expect(explicit.bodies[0]).toMatchObject({ saveSent: false });
+    });
+
+    it('asks for servers it cannot fill in', async () => {
+      const unknown = await addImap(['imap', '--email', 'me@example.net', '--smtp-host', 'smtp.example.net']);
+      expect(unknown.bodies).toEqual([]);
+      expect(unknown.exitCode).toBe(2);
+      expect(unknown.errors).toContain(
+        '--imap-host is required for IMAP accounts. Fluxmail fills in the servers only for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail addresses.',
+      );
+
+      const gmail = await addImap(['imap', '--email', 'me@gmail.com']);
+      expect(gmail.bodies).toEqual([]);
+      expect(gmail.errors).toContain('Run \\"fluxmail accounts add gmail\\" instead');
+
+      const outlook = await addImap(['imap', '--email', 'me@hotmail.com']);
+      expect(outlook.bodies).toEqual([]);
+      expect(outlook.errors).toContain('Run \\"fluxmail accounts add outlook\\" instead.');
+      expect(outlook.errors).not.toContain('--imap-host');
+    });
+
+    it('points provider names such as icloud to the imap provider', async () => {
+      const { bodies, errors, exitCode } = await addImap(['icloud', '--email', 'me@icloud.com']);
+
+      expect(bodies).toEqual([]);
+      expect(exitCode).toBe(1);
+      expect(errors).toBe(
+        'Connect iCloud Mail with "fluxmail accounts add imap --email <address>". Fluxmail fills in its servers.',
+      );
+    });
+  });
+
   it('reports bounded diagnostics for a failed IMAP setup without sending private values', async () => {
     const previousExitCode = process.exitCode;
     process.exitCode = undefined;

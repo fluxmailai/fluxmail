@@ -3,7 +3,12 @@ import { connect } from 'node:net';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { EmailError } from '@fluxmail/core';
-import { runOAuthCallbackFlow, type OAuthAuthUrlContext } from '../src/accounts/oauthCallback.js';
+import {
+  classifyOAuthProviderError,
+  oauthProviderErrorMessage,
+  runOAuthCallbackFlow,
+  type OAuthAuthUrlContext,
+} from '../src/accounts/oauthCallback.js';
 
 async function freePort(): Promise<number> {
   const probe = createServer();
@@ -28,11 +33,13 @@ function startFlow(
     complete?: (code: string) => Promise<{ email: string; value: string }>;
     paste?: boolean;
     timeoutMs?: number;
+    provider?: 'gmail' | 'outlook';
   } = {},
 ) {
   const input = new PassThrough();
   const written: string[] = [];
   const onCallback = vi.fn();
+  const onProviderError = vi.fn();
   const complete = vi.fn(overrides.complete ?? (async (code: string) => ({ email: 'me@example.com', value: code })));
   let announce!: (context: OAuthAuthUrlContext) => void;
   const announced = new Promise<OAuthAuthUrlContext>((resolve) => {
@@ -40,7 +47,7 @@ function startFlow(
   });
   const redirectUri = `http://127.0.0.1:${port}/oauth/callback`;
   const flow = runOAuthCallbackFlow({
-    provider: 'gmail',
+    provider: overrides.provider ?? 'gmail',
     redirectUri,
     host: '127.0.0.1',
     port,
@@ -52,9 +59,10 @@ function startFlow(
       ...(overrides.paste === false ? {} : { paste: { input, write: (message) => written.push(message) } }),
       ...(overrides.timeoutMs ? { timeoutMs: overrides.timeoutMs } : {}),
       onCallback,
+      onProviderError,
     },
   });
-  return { flow, input, written, onCallback, complete, announced, redirectUri };
+  return { flow, input, written, onCallback, onProviderError, complete, announced, redirectUri };
 }
 
 describe('OAuth callback flow', () => {
@@ -92,13 +100,39 @@ describe('OAuth callback flow', () => {
 
   it('reports a provider error from a pasted callback', async () => {
     const port = await freePort();
-    const { flow, input, complete, announced, redirectUri } = startFlow(port);
+    const { flow, input, complete, onCallback, onProviderError, announced, redirectUri } = startFlow(port);
     await announced;
 
     input.write(`${redirectUri}?state=expected-state&error=access_denied\n`);
 
-    await expect(flow).rejects.toMatchObject({ code: 'invalid_request', message: 'Google OAuth error: access_denied' });
+    await expect(flow).rejects.toMatchObject({
+      code: 'invalid_request',
+      message: "Access wasn't allowed on the Google consent screen. Connect again and choose Allow.",
+    });
     expect(complete).not.toHaveBeenCalled();
+    expect(onProviderError).toHaveBeenCalledExactlyOnceWith('access_denied');
+    expect(onCallback).not.toHaveBeenCalled();
+  });
+
+  it('explains a provider error on the browser page and keeps its description', async () => {
+    const port = await freePort();
+    const { flow, onProviderError, announced, redirectUri } = startFlow(port, { provider: 'outlook' });
+    await announced;
+    const description = 'AADSTS90094: An administrator of Contoso has set a policy that prevents you from granting it.';
+
+    const failure = flow.catch((error: unknown) => error);
+    const page = await fetch(
+      `${redirectUri}?state=expected-state&error=access_denied&error_description=${encodeURIComponent(description)}`,
+    );
+
+    const message =
+      'Your organization requires an administrator to approve Fluxmail before it can access this mailbox. ' +
+      'Ask an administrator to grant consent, then connect again. ' +
+      '(Microsoft: AADSTS90094: An administrator of Contoso has set a policy that prevents you from granting it).';
+    expect(page.status).toBe(400);
+    await expect(page.text()).resolves.toBe(`${message} You can close this tab.`);
+    await expect(failure).resolves.toMatchObject({ code: 'invalid_request', message });
+    expect(onProviderError).toHaveBeenCalledExactlyOnceWith('admin_consent_required');
   });
 
   it('exchanges only the first code and ignores later pastes and provider errors', async () => {
@@ -107,7 +141,7 @@ describe('OAuth callback flow', () => {
     const exchanging = new Promise<void>((resolve) => {
       finishExchange = resolve;
     });
-    const { flow, input, written, onCallback, complete, announced, redirectUri } = startFlow(port, {
+    const { flow, input, written, onCallback, onProviderError, complete, announced, redirectUri } = startFlow(port, {
       complete: async (code) => {
         await exchanging;
         return { email: 'me@example.com', value: code };
@@ -130,6 +164,7 @@ describe('OAuth callback flow', () => {
     expect(page).toContain('me@example.com is connected to Fluxmail');
     expect(complete).toHaveBeenCalledOnce();
     expect(onCallback).toHaveBeenCalledExactlyOnceWith('listener');
+    expect(onProviderError).not.toHaveBeenCalled();
   });
 
   it('falls back to pasting when the callback port is taken', async () => {
@@ -257,5 +292,43 @@ describe('OAuth callback flow', () => {
     await fetch(`${redirectUri}?state=expected-state&code=listener-code`);
 
     await expect(flow).resolves.toBe('listener-code');
+  });
+});
+
+describe('OAuth provider errors', () => {
+  it.each([
+    ['access_denied', undefined, 'access_denied'],
+    ['access_denied', 'AADSTS65004: User declined to consent to access the app.', 'access_denied'],
+    [
+      'invalid_client',
+      'AADSTS65001: The user or administrator has not consented to use the application.',
+      'admin_consent_required',
+    ],
+    [
+      'access_denied',
+      'AADSTS90095: Admin consent is required for the permissions requested.',
+      'admin_consent_required',
+    ],
+    ['consent_required', undefined, 'admin_consent_required'],
+    ['admin_policy_enforced', undefined, 'admin_policy'],
+    ['server_error', 'Something went wrong.', 'other'],
+  ] as const)('classifies %s with %s as %s', (error, description, kind) => {
+    expect(classifyOAuthProviderError(error, description)).toBe(kind);
+  });
+
+  it('keeps an unknown error readable without a doubled period', () => {
+    expect(oauthProviderErrorMessage('Microsoft', 'server_error', 'Something went wrong.')).toEqual({
+      kind: 'other',
+      message: 'Microsoft returned an error: Something went wrong.',
+    });
+    expect(oauthProviderErrorMessage('Google', 'temporarily_unavailable').message).toBe(
+      'Google returned an error: temporarily_unavailable.',
+    );
+  });
+
+  it('explains a Google Workspace block', () => {
+    expect(oauthProviderErrorMessage('Google', 'admin_policy_enforced').message).toBe(
+      "Your organization's administrator doesn't allow Fluxmail to access this account. Ask them to allow it.",
+    );
   });
 });

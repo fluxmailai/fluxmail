@@ -123,6 +123,55 @@ describe('mailbox access changes', () => {
     expect(registry.loadImapCredentials(account.id).smtp.host).toBe('smtp.example.com');
   });
 
+  it('leaves saving sent mail to Yahoo and AOL for new mailboxes and keeps the setting on reconnection', async () => {
+    const { app, db, registry } = fixture();
+    const setup = await setupInitialAdmin(db, { name: 'Admin', email: 'admin@example.com', password: strongPassword });
+    vi.spyOn(registry, 'testImapCredentials').mockResolvedValue([]);
+    const headers = { authorization: `Bearer ${setup.session.token}`, 'content-type': 'application/json' };
+    const connect = async (email: string, smtpHost: string, extra: Record<string, unknown> = {}) => {
+      const server = { port: 993, security: 'tls', user: email, password: 'app-password' };
+      const response = await app.request('/api/v1/accounts/connections', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          provider: 'imap',
+          email,
+          imap: { ...server, host: 'imap.mail.yahoo.com' },
+          smtp: { ...server, host: smtpHost, port: 465 },
+          ...extra,
+        }),
+      });
+      expect(response.status, await response.clone().text()).toBe(201);
+      const body = (await response.json()) as { data: { account: { id: string } } };
+      return { id: body.data.account.id, saveSent: registry.loadImapCredentials(body.data.account.id).saveSent };
+    };
+
+    expect((await connect('new@yahoo.com', 'SMTP.mail.yahoo.com')).saveSent).toBe(false);
+    const relay = await connect('relay@yahoo.com', 'smtp.relay.example');
+    expect(relay.saveSent).toBe(true);
+
+    // An administrator's reconnection that matches the mailbox by address keeps its setting.
+    const byAddress = await app.request('/api/v1/admin/connections', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        provider: 'imap',
+        ownerMemberId: setup.member.id,
+        email: 'relay@yahoo.com',
+        imap: { host: 'imap.mail.yahoo.com', port: 993, security: 'tls', user: 'relay@yahoo.com', password: 'new' },
+        smtp: { host: 'smtp.mail.yahoo.com', port: 465, security: 'tls', user: 'relay@yahoo.com', password: 'new' },
+      }),
+    });
+    expect(byAddress.status, await byAddress.clone().text()).toBeLessThan(300);
+    expect(registry.loadImapCredentials(relay.id).saveSent).toBe(true);
+
+    expect((await connect('chosen@aol.com', 'smtp.aol.com', { saveSent: true })).saveSent).toBe(true);
+    // So does a reconnection by ID through Yahoo's SMTP server.
+    expect((await connect('relay@yahoo.com', 'smtp.mail.yahoo.com', { reauthorizeAccountId: relay.id })).saveSent).toBe(
+      true,
+    );
+  });
+
   it('refuses a member who connects another member’s private address without calling it missing', async () => {
     const { app, db, registry } = fixture();
     await setupInitialAdmin(db, { name: 'Admin', email: 'admin@example.com', password: strongPassword });

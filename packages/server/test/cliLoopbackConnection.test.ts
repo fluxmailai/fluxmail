@@ -155,6 +155,54 @@ describe('CLI loopback connection', () => {
     }
   });
 
+  it('accepts google as the gmail provider and records a declined consent without its description', async () => {
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    previousIsTTY = process.stdin.isTTY;
+    process.stdin.isTTY = false;
+    await prepareLocalInstance('fluxmail-cli-declined-gmail-');
+    const errors: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation((line: string) => errors.push(line));
+    const { capture, telemetry } = telemetrySpy();
+    vi.mocked(runLoopbackFlow).mockImplementation(async (_config, _onAuthUrl, _onAuthorized, options) => {
+      options?.onProviderError?.('access_denied');
+      throw new EmailError(
+        'invalid_request',
+        "Access wasn't allowed on the Google consent screen. (Google: private-detail)",
+      );
+    });
+
+    try {
+      await createCliProgram({ telemetry }).parseAsync([
+        'node',
+        'fluxmail',
+        '--no-update-notifier',
+        'accounts',
+        'add',
+        'Google',
+      ]);
+
+      expect(runLoopbackFlow).toHaveBeenCalledOnce();
+      expect(process.exitCode).toBe(2);
+      expect(errors.join('\n')).toContain('consent screen');
+      expect(capture).toHaveBeenCalledWith(
+        'operation completed',
+        expect.objectContaining({
+          operation: 'accounts add',
+          outcome: 'error',
+          error_code: 'invalid_request',
+          provider: 'gmail',
+          connection_flow: 'loopback',
+          oauth_error: 'access_denied',
+        }),
+      );
+      expect(JSON.stringify(capture.mock.calls)).not.toContain('private-detail');
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it('points to the Docker container when the callback port is taken', async () => {
     const previousExitCode = process.exitCode;
     process.exitCode = undefined;

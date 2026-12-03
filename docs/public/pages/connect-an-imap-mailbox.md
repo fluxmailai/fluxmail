@@ -1,7 +1,7 @@
 ---
 title: 'Connect IMAP/SMTP'
 description: 'Connect any mailbox with IMAP and SMTP access, set its security options, and correct special-folder mappings.'
-updated: '2026-11-16'
+updated: '2026-12-02'
 ---
 
 Fluxmail can connect to email providers that offer IMAP for reading mail and SMTP for sending it.
@@ -9,6 +9,10 @@ Fluxmail can connect to email providers that offer IMAP for reading mail and SMT
 ## 1. Find your provider settings
 
 Before you start, find the IMAP and SMTP settings from your email provider. Some providers require an app password instead of your usual email password.
+
+For iCloud Mail, Yahoo Mail, AOL Mail and Fastmail addresses, Fluxmail fills in the servers and ports, so you can leave out `--imap-host` and `--smtp-host`. These providers require an app password. Yahoo Mail and AOL Mail keep their own copy of the mail you send, so Fluxmail doesn't save a second one to the Sent folder of a new mailbox. Pass `--save-sent` to save one anyway.
+
+Connect Gmail and Outlook.com mailboxes with Google or Microsoft sign-in instead. See [Gmail setup](/docs/connect-gmail-to-mcp) and [Outlook setup](/docs/connect-outlook-to-mcp).
 
 Fluxmail defaults to IMAP over TLS on port 993 and SMTP with STARTTLS on port 587. It uses the mailbox address as the username for both connections. You can override each of these settings when you connect the mailbox.
 

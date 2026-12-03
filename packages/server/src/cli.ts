@@ -32,6 +32,7 @@ import { oauthIssuer } from './http/oauth.js';
 import { buildMcpServer, type BuildMcpServerOptions } from './mcp/buildServer.js';
 import { runLoopbackFlow } from './accounts/googleAuth.js';
 import type { LoopbackFlowOptions, OAuthAuthUrlContext } from './accounts/oauthCallback.js';
+import { imapProviderForEmail, imapProviderForName, signInProviderFor } from './accounts/mailProviders.js';
 import { runMicrosoftLoopbackFlow } from './accounts/microsoftAuth.js';
 import {
   assertHostedConnectionReady,
@@ -164,7 +165,7 @@ interface AddAccountOptions {
   trashFolder?: string;
   archiveFolder?: string;
   spamFolder?: string;
-  saveSent: boolean;
+  saveSent?: boolean;
 }
 
 interface PermissionOptions {
@@ -536,7 +537,69 @@ function loopbackFlowOptions(program: Command, provider: 'gmail' | 'outlook'): L
   return {
     ...(process.stdin.isTTY ? { paste: { input: process.stdin, write: (message) => console.error(message) } } : {}),
     onCallback: (callback) => recordCliOperationProperties(program, connectionProperties({ provider, callback })),
+    onProviderError: (oauthError) =>
+      recordCliOperationProperties(program, connectionProperties({ provider, oauthError })),
   };
+}
+
+/** Other names people type for a provider in `accounts add`. */
+const PROVIDER_ALIASES: Record<string, 'gmail' | 'outlook' | 'imap'> = {
+  google: 'gmail',
+  gmail: 'gmail',
+  microsoft: 'outlook',
+  outlook: 'outlook',
+  imap: 'imap',
+};
+
+interface ImapServerChoice {
+  imapHost: string;
+  imapPort: string;
+  smtpHost: string;
+  smtpPort: string;
+}
+
+/**
+ * Fill in the IMAP and SMTP servers of a known provider when they are left out,
+ * and explain what to pass for any other address.
+ */
+function resolveImapServers(email: string, opts: AddAccountOptions, command: Command): ImapServerChoice {
+  let { imapHost, smtpHost, imapPort, smtpPort } = opts;
+  if (imapHost && smtpHost) return { imapHost, imapPort, smtpHost, smtpPort };
+  const known = imapProviderForEmail(email);
+  if (!known) {
+    const signIn = signInProviderFor(email);
+    if (signIn?.provider === 'gmail') {
+      throw new EmailError(
+        'invalid_request',
+        'Gmail mailboxes connect through Google sign-in. Run "fluxmail accounts add gmail" instead, ' +
+          'or pass --imap-host and --smtp-host to use IMAP with an app password.',
+      );
+    }
+    if (signIn) {
+      throw new EmailError(
+        'invalid_request',
+        'Outlook.com mailboxes connect through Microsoft sign-in. Run "fluxmail accounts add outlook" instead.',
+      );
+    }
+    const missing = imapHost ? '--smtp-host' : '--imap-host';
+    throw new EmailError(
+      'invalid_request',
+      `${missing} is required for IMAP accounts. Fluxmail fills in the servers only for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail addresses.`,
+    );
+  }
+  const filled: string[] = [];
+  if (!imapHost) {
+    imapHost = known.imap.host;
+    if (command.getOptionValueSource('imapPort') === 'default') imapPort = String(known.imap.port);
+    filled.push(`${imapHost}:${imapPort} for IMAP`);
+  }
+  if (!smtpHost) {
+    smtpHost = known.smtp.host;
+    if (command.getOptionValueSource('smtpPort') === 'default') smtpPort = String(known.smtp.port);
+    filled.push(`${smtpHost}:${smtpPort} for SMTP`);
+  }
+  console.error(`Using ${known.name}'s ${filled.join(' and ')}.`);
+  return { imapHost, imapPort, smtpHost, smtpPort };
 }
 
 /** Offered when a configured public URL, not an explicit --hosted, chose the hosted flow. */
@@ -1575,12 +1638,12 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
     .option('--hosted', 'Use FLUXMAIL_PUBLIC_URL for the OAuth callback')
     .option('--email <address>', 'Mailbox address (required for IMAP)')
     .option('--display-name <name>', 'Sender name for IMAP messages')
-    .option('--imap-host <host>', 'IMAP server hostname')
+    .option('--imap-host <host>', 'IMAP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail')
     .option('--imap-port <port>', 'IMAP server port', '993')
     .option('--imap-security <mode>', 'IMAP security: tls or starttls; defaults to tls on port 993, otherwise starttls')
     .option('--imap-user <user>', 'IMAP username; defaults to the mailbox address')
     .option('--imap-password-env <name>', 'Read the IMAP password from this environment variable')
-    .option('--smtp-host <host>', 'SMTP server hostname')
+    .option('--smtp-host <host>', 'SMTP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail')
     .option('--smtp-port <port>', 'SMTP server port', '587')
     .option('--smtp-security <mode>', 'SMTP security: tls or starttls; defaults to tls on port 465, otherwise starttls')
     .option('--smtp-user <user>', 'SMTP username; defaults to the IMAP username')
@@ -1590,13 +1653,19 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
     .option('--trash-folder <path>', 'Trash mailbox path')
     .option('--archive-folder <path>', 'Archive mailbox path')
     .option('--spam-folder <path>', 'Spam mailbox path')
+    .option('--save-sent', 'Append SMTP submissions to the Sent folder; the default except for Yahoo Mail and AOL Mail')
     .option('--no-save-sent', 'Do not append SMTP submissions to the Sent folder')
     .description('Connect a Gmail, Outlook, or IMAP account')
     .action(async (providerInput: string, opts: AddAccountOptions, command: Command) => {
-      const provider = providerInput === 'microsoft' ? 'outlook' : providerInput;
+      const provider = PROVIDER_ALIASES[providerInput.toLowerCase()] ?? providerInput;
       if (provider !== 'gmail' && provider !== 'outlook' && provider !== 'imap') {
         finishCliOperation(program, 'error', 'invalid_request');
-        console.error(`Provider "${providerInput}" is not supported. Available: gmail, outlook, imap`);
+        const known = imapProviderForName(providerInput);
+        console.error(
+          known
+            ? `Connect ${known.name} with "fluxmail accounts add imap --email <address>". Fluxmail fills in its servers.`
+            : `Provider "${providerInput}" is not supported. Available: gmail, outlook, imap`,
+        );
         process.exitCode = 1;
         return;
       }
@@ -1678,8 +1747,7 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
             const email = opts.email?.trim();
             if (!email || !email.includes('@'))
               throw new EmailError('invalid_request', '--email must be a mailbox address.');
-            if (!opts.imapHost) throw new EmailError('invalid_request', '--imap-host is required for IMAP accounts.');
-            if (!opts.smtpHost) throw new EmailError('invalid_request', '--smtp-host is required for IMAP accounts.');
+            const servers = resolveImapServers(email, opts, command);
             if (selected.profile.kind === 'local' && !localImapReauthorize) {
               localImapReauthorize =
                 (await inspectLocalRegistry((registry) =>
@@ -1691,27 +1759,27 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
               ? await accountSecret(opts.smtpPasswordEnv, 'SMTP password')
               : imapPassword;
             const imapUser = opts.imapUser ?? email;
-            const imapPort = connectionPort(opts.imapPort, '--imap-port');
-            const smtpPort = connectionPort(opts.smtpPort, '--smtp-port');
+            const imapPort = connectionPort(servers.imapPort, '--imap-port');
+            const smtpPort = connectionPort(servers.smtpPort, '--smtp-port');
             request = {
               ...request,
               email,
               ...(opts.displayName ? { displayName: opts.displayName } : {}),
               imap: {
-                host: opts.imapHost,
+                host: servers.imapHost,
                 port: imapPort,
                 security: connectionSecurity(opts.imapSecurity, imapPort, '--imap-security'),
                 user: imapUser,
                 password: imapPassword,
               },
               smtp: {
-                host: opts.smtpHost,
+                host: servers.smtpHost,
                 port: smtpPort,
                 security: connectionSecurity(opts.smtpSecurity, smtpPort, '--smtp-security'),
                 user: opts.smtpUser ?? imapUser,
                 password: smtpPassword,
               },
-              ...(command.getOptionValueSource('saveSent') !== 'default' ? { saveSent: opts.saveSent } : {}),
+              ...(opts.saveSent === undefined ? {} : { saveSent: opts.saveSent }),
               folderOverrides: {
                 ...(opts.sentFolder ? { sent: opts.sentFolder } : {}),
                 ...(opts.draftsFolder ? { drafts: opts.draftsFolder } : {}),

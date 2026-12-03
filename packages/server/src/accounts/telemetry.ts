@@ -1,6 +1,6 @@
 import type { Provider } from '@fluxmail/core';
 import type { FluxmailConfig } from '../config.js';
-import type { OAuthCallbackSource } from './oauthCallback.js';
+import type { OAuthCallbackSource, OAuthProviderErrorKind } from './oauthCallback.js';
 import type { TelemetryProperties } from '../telemetry.js';
 import { checkLicenseState } from '../licensing/entitlements.js';
 import type { FluxmailDb } from '../storage/db.js';
@@ -60,6 +60,8 @@ export interface ConnectionTelemetry {
   oauthApp?: OAuthAppKind;
   /** How a loopback callback reached the CLI, or that it timed out waiting. */
   callback?: OAuthCallbackSource;
+  /** The category of error the provider returned instead of an authorization code. */
+  oauthError?: OAuthProviderErrorKind;
   stage?: ConnectionStage;
 }
 
@@ -71,6 +73,7 @@ export function connectionProperties(connection: ConnectionTelemetry): Telemetry
     ...(connection.flow ? { connection_flow: connection.flow } : {}),
     ...(connection.oauthApp ? { oauth_app: connection.oauthApp } : {}),
     ...(connection.callback ? { oauth_callback: connection.callback } : {}),
+    ...(connection.oauthError ? { oauth_error: connection.oauthError } : {}),
     ...(connection.stage ? { connection_stage: connection.stage } : {}),
   };
 }
