@@ -30,6 +30,53 @@ export interface LoopbackFlowOptions {
   timeoutMs?: number;
   /** Called once: when a callback carrying an authorization code is accepted, or on timeout. */
   onCallback?: (source: OAuthCallbackSource) => void;
+  /** Called when the provider redirects back with an error instead of a code. */
+  onProviderError?: (kind: OAuthProviderErrorKind) => void;
+}
+
+/** A fixed category for the error a sign-in provider returned instead of an authorization code. */
+export type OAuthProviderErrorKind = 'access_denied' | 'admin_consent_required' | 'admin_policy' | 'other';
+
+// Microsoft codes for an organization that requires an administrator to approve the app.
+const MICROSOFT_ADMIN_CONSENT_CODES = /\bAADSTS(?:65001|90094|90095)\b/;
+
+export function classifyOAuthProviderError(error: string, description?: string | null): OAuthProviderErrorKind {
+  if (error === 'admin_policy_enforced') return 'admin_policy';
+  if (error === 'consent_required' || MICROSOFT_ADMIN_CONSENT_CODES.test(description ?? '')) {
+    return 'admin_consent_required';
+  }
+  if (error === 'access_denied') return 'access_denied';
+  return 'other';
+}
+
+/**
+ * Explain an error the provider returned instead of an authorization code, with
+ * the next step to take. The provider's own description is kept for support.
+ */
+export function oauthProviderErrorMessage(
+  providerLabel: string,
+  error: string,
+  description?: string | null,
+): { kind: OAuthProviderErrorKind; message: string } {
+  const kind = classifyOAuthProviderError(error, description);
+  const detail = (description?.trim() || error).replace(/\.+$/, '');
+  const explanation = {
+    access_denied: `Access wasn't allowed on the ${providerLabel} consent screen. Connect again and choose Allow.`,
+    admin_consent_required:
+      'Your organization requires an administrator to approve Fluxmail before it can access this mailbox. ' +
+      'Ask an administrator to grant consent, then connect again.',
+    admin_policy:
+      "Your organization's administrator doesn't allow Fluxmail to access this account. Ask them to allow it.",
+    other: undefined,
+  }[kind];
+  return {
+    kind,
+    message: explanation
+      ? detail === error
+        ? explanation
+        : `${explanation} (${providerLabel}: ${detail}).`
+      : `${providerLabel} returned an error: ${detail}.`,
+  };
 }
 
 export const DEFAULT_OAUTH_CALLBACK_TIMEOUT_MS = 10 * 60 * 1000;
@@ -53,7 +100,7 @@ interface CallbackFlowParams<T> {
 
 type CallbackCheck =
   | { kind: 'ignore'; status: number; message: string }
-  | { kind: 'error'; error: EmailError; message: string }
+  | { kind: 'error'; error: EmailError; message: string; providerError: OAuthProviderErrorKind }
   | { kind: 'code'; code: string };
 
 function providerName(provider: OAuthCallbackProvider): string {
@@ -67,13 +114,20 @@ function checkCallback(url: URL, params: CallbackFlowParams<unknown>, callbackPa
   }
   const oauthError = url.searchParams.get('error');
   if (oauthError) {
-    const description = url.searchParams.get('error_description') ?? oauthError;
     const name = providerName(params.provider);
-    return {
-      kind: 'error',
-      error: new EmailError('invalid_request', `${name} OAuth error: ${description}`),
-      message: `${name} returned an error: ${description}.`,
-    };
+    const description = url.searchParams.get('error_description');
+    if (params.provider === 'cloud') {
+      // Fluxmail Cloud sign-in reports its own errors; the mailbox guidance below doesn't apply.
+      const detail = description ?? oauthError;
+      return {
+        kind: 'error',
+        error: new EmailError('invalid_request', `${name} OAuth error: ${detail}`),
+        message: `${name} returned an error: ${detail.replace(/\.+$/, '')}.`,
+        providerError: classifyOAuthProviderError(oauthError, description),
+      };
+    }
+    const { kind, message } = oauthProviderErrorMessage(name, oauthError, description);
+    return { kind: 'error', error: new EmailError('invalid_request', message), message, providerError: kind };
   }
   const code = url.searchParams.get('code');
   if (!code) return { kind: 'ignore', status: 400, message: 'Missing code parameter.' };
@@ -241,6 +295,7 @@ export function runOAuthCallbackFlow<T>(params: CallbackFlowParams<T>): Promise<
         return;
       }
       if (check.kind === 'error') {
+        params.options?.onProviderError?.(check.providerError);
         settle(() => reject(check.error));
         respond(response, 400, `${check.message} You can close this tab.`);
         return;
@@ -289,6 +344,7 @@ export function runOAuthCallbackFlow<T>(params: CallbackFlowParams<T>): Promise<
         return;
       }
       if (check.kind === 'error') {
+        params.options?.onProviderError?.(check.providerError);
         settle(() => reject(check.error));
         return;
       }

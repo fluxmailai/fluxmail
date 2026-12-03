@@ -57,6 +57,7 @@ import {
 import { eq } from 'drizzle-orm';
 import type { RestApiDeps } from './rest.js';
 import { prepareHostedGmailConnection, prepareHostedOutlookConnection } from '../accounts/gmailConnection.js';
+import { defaultSaveSent } from '../accounts/mailProviders.js';
 import type { ImapCredentials } from '@fluxmail/provider-imap';
 import { requestClientAddress } from './admin.js';
 import { operationIdForRequest, type OperationRoute } from './operationRoutes.js';
@@ -854,7 +855,7 @@ export function registerIdentityRoutes(typedApp: OpenAPIHono<any>, deps: RestApi
       const credentials: ImapCredentials = {
         imap: input.imap,
         smtp: input.smtp,
-        saveSent: input.saveSent ?? previous?.saveSent ?? true,
+        saveSent: input.saveSent ?? previous?.saveSent ?? defaultSaveSent(input.smtp.host),
         folderOverrides: { ...previous?.folderOverrides, ...input.folderOverrides },
       };
       connectionStage = 'provider_check';

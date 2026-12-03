@@ -10,6 +10,7 @@ import {
 } from '@fluxmail/provider-gmail';
 import { ImapProvider, IMAP_CAPABILITIES, type FolderWarning, type ImapCredentials } from '@fluxmail/provider-imap';
 import { TimedImapFlow } from './timedImapFlow.js';
+import { explainImapSetupError } from './mailProviders.js';
 import { OutlookProvider, OUTLOOK_CAPABILITIES } from '@fluxmail/provider-outlook';
 import type { FluxmailConfig } from '../config.js';
 import { accountCredentials, accountMemberGrants, accounts, oauthTokens, type FluxmailDb } from '../storage/db.js';
@@ -537,7 +538,11 @@ export class AccountRegistry {
     displayName?: string,
     timeoutMs = IMAP_CONNECTION_TEST_TIMEOUT_MS,
   ): Promise<FolderWarning[]> {
-    return this.testImapSetup(email, credentials, displayName, timeoutMs, true);
+    try {
+      return await this.testImapSetup(email, credentials, displayName, timeoutMs, true);
+    } catch (error) {
+      throw explainImapSetupError(error, email, credentials.imap.host);
+    }
   }
 
   async testImapFolderOverrides(

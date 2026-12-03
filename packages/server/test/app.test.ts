@@ -847,6 +847,17 @@ describe('HTTP app', () => {
     const stale = await app.request('/auth/google/callback?state=private-stale-state&code=stale');
     expect(stale.status).toBe(400);
 
+    const blockedGrant = createGmailConnectionGrant(deps.db, { ownerMemberId: member.id });
+    const blockedStart = await app.request(`/auth/google/connect?token=${encodeURIComponent(blockedGrant.token)}`, {
+      method: 'POST',
+    });
+    const blockedState = new URL(blockedStart.headers.get('location') ?? '').searchParams.get('state');
+    const blocked = await app.request(
+      `/auth/google/callback?state=${blockedState}&error=admin_policy_enforced&error_description=private-policy-detail`,
+    );
+    expect(blocked.status).toBe(400);
+    await expect(blocked.text()).resolves.toContain("administrator doesn't allow Fluxmail");
+
     expect(capture).toHaveBeenCalledWith(
       'operation completed',
       expect.objectContaining({
@@ -885,7 +896,18 @@ describe('HTTP app', () => {
         failure_kind: 'validation_error',
       }),
     );
+    expect(capture).toHaveBeenCalledWith(
+      'operation completed',
+      expect.objectContaining({
+        operation: 'completeHostedConnection',
+        outcome: 'error',
+        error_code: 'provider_error',
+        provider: 'gmail',
+        oauth_error: 'admin_policy',
+      }),
+    );
     const captured = JSON.stringify(capture.mock.calls);
+    expect(captured).not.toContain('private-policy-detail');
     expect(captured).not.toContain('private-owner@example.com');
     expect(captured).not.toContain('private-refresh-token');
     expect(captured).not.toContain('private-stale-state');

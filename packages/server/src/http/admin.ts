@@ -4,6 +4,7 @@ import { EmailError, isEmailError } from '@fluxmail/core';
 import type { ImapCredentials } from '@fluxmail/provider-imap';
 import type { AccountRegistry } from '../accounts/registry.js';
 import { prepareHostedGmailConnection, prepareHostedOutlookConnection } from '../accounts/gmailConnection.js';
+import { defaultSaveSent } from '../accounts/mailProviders.js';
 import { EnvironmentControlledSettingError, type ConfigurationService, type FluxmailConfig } from '../config.js';
 import { LICENSE_KEY_PATTERN, releaseLicense } from '../licensing/client.js';
 import { activateLicense } from '../licensing/activation.js';
@@ -635,7 +636,7 @@ export function registerAdminRoutes(app: OpenAPIHono<any>, deps: AdminApiDeps): 
       const credentials: ImapCredentials = {
         imap: input.imap,
         smtp: input.smtp,
-        saveSent: input.saveSent ?? previous?.saveSent ?? true,
+        saveSent: input.saveSent ?? previous?.saveSent ?? defaultSaveSent(input.smtp.host),
         folderOverrides: { ...previous?.folderOverrides, ...input.folderOverrides },
       };
       const warnings = await registry(deps).testImapCredentials(
