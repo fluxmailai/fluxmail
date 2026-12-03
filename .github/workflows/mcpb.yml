@@ -43,7 +43,7 @@ jobs:
           fi
           echo "cross-platform=$cross_platform" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -58,7 +58,7 @@ jobs:
           unzip -qq ".context/mcpb/fluxmail-$version.mcpb" -d .context/mcpb/extracted
       - name: Verify on Alpine Linux
         uses: ./.github/actions/verify-mcpb-alpine
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.changes.outputs.cross-platform == 'true'
         with:
           name: fluxmail-mcpb
@@ -83,10 +83,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: fluxmail-mcpb
           path: .context/mcpb
