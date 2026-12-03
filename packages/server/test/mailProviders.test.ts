@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EmailError } from '@fluxmail/core';
-import {
-  explainImapSetupError,
-  imapProviderForEmail,
-  imapProviderForHost,
-  imapProviderForName,
-  signInProviderFor,
-} from '../src/accounts/mailProviders.js';
+import { explainImapSetupError, imapProviderForName } from '../src/accounts/mailProviders.js';
 
 const rejected = () =>
   new EmailError(
@@ -19,17 +13,10 @@ const rejected = () =>
     },
   );
 
-describe('known mail providers', () => {
-  it('finds providers by address, IMAP server and name', () => {
-    expect(imapProviderForEmail('Me@ICLOUD.com')?.id).toBe('icloud');
-    expect(imapProviderForEmail('me@yahoo.com.au')?.id).toBe('yahoo');
-    expect(imapProviderForEmail('me@example.com')).toBeUndefined();
-    expect(imapProviderForHost(' IMAP.fastmail.com ')?.id).toBe('fastmail');
-    expect(imapProviderForName('AOL')?.id).toBe('aol');
+describe('provider names', () => {
+  it('finds a known provider by the name typed in place of imap', () => {
+    expect(imapProviderForName(' AOL ')?.id).toBe('aol');
     expect(imapProviderForName('gmail')).toBeUndefined();
-    expect(signInProviderFor('me@hotmail.com')?.provider).toBe('outlook');
-    expect(signInProviderFor('me@example.com', 'imap.gmail.com')?.provider).toBe('gmail');
-    expect(signInProviderFor('me@example.com', 'imap.example.com')).toBeUndefined();
   });
 });
 

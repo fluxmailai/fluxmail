@@ -4,7 +4,7 @@ import { EmailError, isEmailError } from '@fluxmail/core';
 import type { ImapCredentials } from '@fluxmail/provider-imap';
 import type { AccountRegistry } from '../accounts/registry.js';
 import { prepareHostedGmailConnection, prepareHostedOutlookConnection } from '../accounts/gmailConnection.js';
-import { defaultSaveSent } from '../accounts/mailProviders.js';
+import { defaultSaveSent } from '@fluxmail/core/mail-providers';
 import { EnvironmentControlledSettingError, type ConfigurationService, type FluxmailConfig } from '../config.js';
 import { LICENSE_KEY_PATTERN, releaseLicense } from '../licensing/client.js';
 import { activateLicense } from '../licensing/activation.js';

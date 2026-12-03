@@ -57,7 +57,7 @@ import {
 import { eq } from 'drizzle-orm';
 import type { RestApiDeps } from './rest.js';
 import { prepareHostedGmailConnection, prepareHostedOutlookConnection } from '../accounts/gmailConnection.js';
-import { defaultSaveSent } from '../accounts/mailProviders.js';
+import { defaultSaveSent } from '@fluxmail/core/mail-providers';
 import type { ImapCredentials } from '@fluxmail/provider-imap';
 import { requestClientAddress } from './admin.js';
 import { operationIdForRequest, type OperationRoute } from './operationRoutes.js';
