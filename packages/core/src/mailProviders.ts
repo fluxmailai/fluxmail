@@ -167,7 +167,9 @@ export const signInProviders: readonly SignInProvider[] = [
   },
 ];
 
-const normalizeHost = (host: string) => host.trim().toLowerCase().replace(/\.$/, '');
+// Server names match as typed, ignoring case and surrounding space. Mail exchangers from DNS may end in a dot.
+const normalizeHost = (host: string) => host.trim().toLowerCase();
+const normalizeExchanger = (exchanger: string) => normalizeHost(exchanger).replace(/\.$/, '');
 
 /** The lowercased domain of a mailbox address, or an empty string without one. */
 export const emailDomain = (email: string): string =>
@@ -175,7 +177,7 @@ export const emailDomain = (email: string): string =>
 
 /** The known provider for a mailbox address, by its domain. */
 export function emailMailProvider(email: string): MailProvider | undefined {
-  const domain = emailDomain(email);
+  const domain = email.includes('@') ? email.split('@').pop()!.toLowerCase() : '';
   return mailProviders.find((provider) => provider.domains.includes(domain));
 }
 
@@ -193,7 +195,7 @@ export function smtpHostMailProvider(host: string): MailProvider | undefined {
 
 /** The known provider whose mail exchangers serve a domain, for a custom domain it hosts. */
 export function exchangerMailProvider(exchanger: string): MailProvider | undefined {
-  const host = normalizeHost(exchanger);
+  const host = normalizeExchanger(exchanger);
   return mailProviders.find((provider) => provider.exchangers?.some((suffix) => host.endsWith(`.${suffix}`)));
 }
 
@@ -224,6 +226,6 @@ export function addressSignInProvider(email: string, imapHost = ''): SignInProvi
 
 /** The sign-in provider whose mail exchangers serve a domain. */
 export function exchangerSignInProvider(exchanger: string): SignInProvider | undefined {
-  const host = normalizeHost(exchanger);
+  const host = normalizeExchanger(exchanger);
   return signInProviders.find((provider) => provider.exchangers.some((suffix) => host.endsWith(`.${suffix}`)));
 }

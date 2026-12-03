@@ -26,7 +26,9 @@ describe('known mail providers', () => {
     expect(emailMailProvider('me@yahoo.com.au')?.id).toBe('yahoo');
     expect(emailMailProvider('me@example.com')).toBeUndefined();
     expect(hostMailProvider(' IMAP.fastmail.com ')?.id).toBe('fastmail');
-    expect(smtpHostMailProvider('smtp.aol.com.')?.id).toBe('aol');
+    expect(smtpHostMailProvider(' SMTP.aol.com ')?.id).toBe('aol');
+    expect(smtpHostMailProvider('smtp.aol.com.')).toBeUndefined();
+    expect(emailMailProvider(' me@yahoo.com ')).toBeUndefined();
     expect(smtpHostMailProvider('imap.aol.com')).toBeUndefined();
   });
 
