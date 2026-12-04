@@ -4,8 +4,24 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-04
+
+### Changed
+
+- [CLI / REST] Stop saving sent copies by default for new IMAP mailboxes that send through Yahoo Mail or AOL Mail, which file their own copy. An explicit `saveSent` setting still applies, and a reconnected mailbox keeps its setting ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+- [CLI / REST] Add the kind of Google or Microsoft sign-in error, such as declined consent or an administrator block, to anonymous connection telemetry. Fluxmail omits the provider's error description ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+
+### Added
+
+- [CLI] Fill in the IMAP and SMTP servers for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail addresses when `accounts add imap` leaves out `--imap-host` and `--smtp-host`, and print the servers it chose ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+- [CLI] Point Gmail and Outlook.com addresses given to `accounts add imap` without servers to `accounts add gmail` or `accounts add outlook` ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+- [CLI] Add `--save-sent` to `accounts add imap` to save sent copies for a Yahoo Mail or AOL Mail mailbox ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+- [CLI] Accept provider names in any case in `accounts add`, accept `google` for Gmail, and print the `accounts add imap` command to use for `icloud`, `yahoo`, `aol` and `fastmail` ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+
 ### Fixed
 
+- [CLI / REST] Say how to fix a rejected IMAP login when connecting a mailbox: the app password a known provider requires, Google or Microsoft sign-in for Gmail and Outlook servers, or the SMTP username and password when only SMTP rejected it ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+- [CLI / REST] Explain declined consent, required administrator approval and Google Workspace blocks on the Google and Microsoft sign-in error page ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
 - [MCP / CLI / REST] Keep category edits made in Outlook while Fluxmail retries adding or removing a message label ([#368](https://github.com/fluxmailai/fluxmail/pull/368))
 
 ## [0.33.2] - 2026-11-30
@@ -668,7 +684,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.33.2...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.34.0...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -709,3 +725,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.33.0]: https://github.com/fluxmailai/fluxmail/compare/v0.32.0...v0.33.0
 [0.33.1]: https://github.com/fluxmailai/fluxmail/compare/v0.33.0...v0.33.1
 [0.33.2]: https://github.com/fluxmailai/fluxmail/compare/v0.33.1...v0.33.2
+[0.34.0]: https://github.com/fluxmailai/fluxmail/compare/v0.33.2...v0.34.0

@@ -10,13 +10,13 @@
     "id": "1295539777",
     "subfolder": "packages/server"
   },
-  "version": "0.33.2",
+  "version": "0.34.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "fluxmail",
-      "version": "0.33.2",
+      "version": "0.34.0",
       "transport": {
         "type": "stdio"
       },
