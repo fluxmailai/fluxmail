@@ -22,6 +22,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 - [CLI / REST] Say how to fix a rejected IMAP login when connecting a mailbox: the app password a known provider requires, Google or Microsoft sign-in for Gmail and Outlook servers, or the SMTP username and password when only SMTP rejected it ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
 - [CLI / REST] Explain declined consent, required administrator approval and Google Workspace blocks on the Google and Microsoft sign-in error page ([#381](https://github.com/fluxmailai/fluxmail/pull/381))
+- [REST] Keep an IMAP mailbox's folder overrides when an administrator reconnects it by email address without its account ID ([#384](https://github.com/fluxmailai/fluxmail/pull/384))
 - [MCP / CLI / REST] Keep category edits made in Outlook while Fluxmail retries adding or removing a message label ([#368](https://github.com/fluxmailai/fluxmail/pull/368))
 
 ## [0.33.2] - 2026-11-30
