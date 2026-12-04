@@ -633,13 +633,13 @@ export function registerAdminRoutes(app: OpenAPIHono<any>, deps: AdminApiDeps): 
       }
       if (!existing) registry(deps).assertCanAddAccount();
       const previous = existing ? registry(deps).loadImapCredentials(existing.id) : undefined;
-      // A mailbox matched by address keeps its sent mail setting, as one matched by ID does.
+      // A mailbox matched by address keeps its sent mail setting and folder overrides, as one matched by ID does.
       const replaced = duplicate?.provider === 'imap' ? registry(deps).loadImapCredentials(duplicate.id) : previous;
       const credentials: ImapCredentials = {
         imap: input.imap,
         smtp: input.smtp,
         saveSent: input.saveSent ?? replaced?.saveSent ?? defaultSaveSent(input.smtp.host),
-        folderOverrides: { ...previous?.folderOverrides, ...input.folderOverrides },
+        folderOverrides: { ...replaced?.folderOverrides, ...input.folderOverrides },
       };
       const warnings = await registry(deps).testImapCredentials(
         input.email,
