@@ -1,10 +1,10 @@
 {
   "name": "fluxmail",
-  "version": "0.33.2",
+  "version": "0.34.0",
   "description": "Read, search, draft, send, and organize Gmail, Outlook, Exchange, and IMAP/SMTP mail through a local Fluxmail instance.",
   "author": {
-    "name": "Richard Chu",
-    "url": "https://github.com/churichard"
+    "name": "Fluxmail LLC",
+    "url": "https://fluxmail.ai"
   },
   "homepage": "https://fluxmail.ai",
   "repository": "https://github.com/fluxmailai/fluxmail",
