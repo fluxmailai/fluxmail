@@ -172,6 +172,43 @@ describe('mailbox access changes', () => {
     );
   });
 
+  it('keeps IMAP folder overrides when a mailbox is reconnected by address', async () => {
+    const { app, db, registry } = fixture();
+    const setup = await setupInitialAdmin(db, { name: 'Admin', email: 'admin@example.com', password: strongPassword });
+    vi.spyOn(registry, 'testImapCredentials').mockResolvedValue([]);
+    const headers = { authorization: `Bearer ${setup.session.token}`, 'content-type': 'application/json' };
+    const email = 'folders@mail.example';
+    const account = registry.addImapAccount(
+      email,
+      { ...imap(email, 'old-password'), folderOverrides: { sent: 'Sent Items' } },
+      undefined,
+      setup.member.id,
+    );
+
+    for (const [path, body, password] of [
+      ['/api/v1/admin/connections', { ownerMemberId: setup.member.id }, 'admin-new'],
+      ['/api/v1/accounts/connections', {}, 'member-new'],
+    ] as const) {
+      const server = { port: 993, security: 'tls', user: email, password };
+      const response = await app.request(path, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          ...body,
+          provider: 'imap',
+          email,
+          imap: { ...server, host: 'imap.example.com' },
+          smtp: { ...server, host: 'smtp.example.com', port: 465 },
+        }),
+      });
+      expect(response.status, await response.clone().text()).toBe(201);
+      expect(registry.loadImapCredentials(account.id), path).toMatchObject({
+        imap: { password },
+        folderOverrides: { sent: 'Sent Items' },
+      });
+    }
+  });
+
   it('refuses a member who connects another member’s private address without calling it missing', async () => {
     const { app, db, registry } = fixture();
     await setupInitialAdmin(db, { name: 'Admin', email: 'admin@example.com', password: strongPassword });
