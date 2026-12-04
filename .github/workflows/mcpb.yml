@@ -75,9 +75,9 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-24.04-arm
-          - macos-15-intel
-          - macos-15
+          - ubuntu-26.04-arm
+          - macos-26-intel
+          - macos-26
           - windows-latest
           - windows-11-arm
     runs-on: ${{ matrix.os }}
