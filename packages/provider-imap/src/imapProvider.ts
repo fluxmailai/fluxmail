@@ -499,13 +499,18 @@ function narrowed(search: SearchObject, matched: number[] | undefined): SearchOb
  * Run a server-side search, resolving undefined if it is still running at the
  * deadline. The caller must close the connection after an abandoned search.
  */
-async function searchUntil(client: ImapFlow, search: SearchObject, deadlineAt: number): Promise<number[] | undefined> {
-  const pending = client.search(search, { uid: true });
+async function searchUntil(
+  client: ImapFlow,
+  search: SearchObject,
+  deadlineAt: number,
+  byFetch = false,
+): Promise<number[] | undefined> {
+  const pending = matchingUids(client, search, byFetch);
   pending.catch(() => {});
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      pending.then((matches) => matches || []),
+      pending,
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), Math.max(0, deadlineAt - Date.now()));
       }),
@@ -640,7 +645,7 @@ interface SearchWindows {
 async function searchWindows(
   client: ImapFlow,
   searches: SearchObject[],
-  folder: { topUid: number; openTop: boolean; maxSpan: number },
+  folder: { topUid: number; openTop: boolean; maxSpan: number; byFetch: boolean },
   time: { deadlineAt: number; raceDeadline: boolean; firstRangeMs: number },
   wanted: number,
   firstSpan: number,
@@ -660,7 +665,9 @@ async function searchWindows(
     for (const search of searches) {
       const ranged = narrowed({ ...search, uid: `${lower}:${open ? '*' : upper}` }, matches);
       const answer = await searchStep(async () =>
-        time.raceDeadline ? searchUntil(client, ranged, raceUntil) : (await client.search(ranged, { uid: true })) || [],
+        time.raceDeadline
+          ? searchUntil(client, ranged, raceUntil, folder.byFetch)
+          : matchingUids(client, ranged, folder.byFetch),
       );
       if (answer === undefined) {
         const highest = uids.reduce((max, uid) => Math.max(max, uid), 0);
@@ -700,6 +707,44 @@ async function searchWindows(
     }
   }
   return { uids, span };
+}
+
+/** A search with no criteria but a UID range, which every message in the range matches. */
+function matchesEveryMessage(search: SearchObject): boolean {
+  return Object.entries(search).every(([key, value]) => (key === 'all' && value === true) || key === 'uid');
+}
+
+/**
+ * The UIDs a search matches. With byFetch, a search with no criteria reads the UIDs of the folder's messages
+ * instead of asking the server to search. Some servers, such as iCloud's, answer a search from an index that
+ * can leave out messages the folder holds, or still list ones it no longer does.
+ */
+async function matchingUids(client: ImapFlow, search: SearchObject, byFetch: boolean): Promise<number[]> {
+  if (!byFetch || !matchesEveryMessage(search)) return (await client.search(search, { uid: true })) || [];
+  // Some servers refuse a message-number range in an empty folder. The caller refreshed the count.
+  if (typeof search.uid !== 'string' && client.mailbox && client.mailbox.exists === 0) return [];
+  const inSet = typeof search.uid === 'string' ? uidSetMatcher(search.uid) : () => true;
+  const messages =
+    typeof search.uid === 'string'
+      ? client.fetch(search.uid, { uid: true }, { uid: true })
+      : client.fetch('1:*', { uid: true });
+  // A FETCH can also carry flag changes another client made meanwhile, which may
+  // repeat a message, fall outside the range or have no UID.
+  const uids = new Set<number>();
+  for await (const message of messages) {
+    if (Number.isSafeInteger(message.uid) && message.uid > 0 && inSet(message.uid)) uids.add(message.uid);
+  }
+  return [...uids];
+}
+
+/** Whether a UID falls in an IMAP UID set such as `5,9:12,20:*`. */
+function uidSetMatcher(set: string): (uid: number) => boolean {
+  const ranges = set.split(',').map((part) => {
+    const [from = '', to = from] = part.split(':');
+    const bounds = [from, to].map((bound) => (bound === '*' ? Infinity : Number(bound)));
+    return [Math.min(bounds[0]!, bounds[1]!), Math.max(bounds[0]!, bounds[1]!)] as const;
+  });
+  return (uid) => ranges.some(([lower, upper]) => uid >= lower && uid <= upper);
 }
 
 function isoDate(value: Date | string | undefined): string {
@@ -1671,6 +1716,9 @@ export class ImapProvider implements EmailProvider {
     // Hash the resolved paths rather than the folder as typed, so either Unicode spelling of a name
     // continues the same pages.
     const hash = cursorHash({ query: normalizedQuery, paths });
+    // A listing with no criteria may read the folder's messages, so a connection that already had the
+    // folder open asks the server about mail that arrived or left since.
+    const refresh = toImapSearches(normalizedQuery, true).every(matchesEveryMessage);
     const cursor = decodeCursor(page?.pageToken, hash);
     const pageSize = Math.min(Math.max(page?.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
     const items: Message[] = [];
@@ -1722,6 +1770,9 @@ export class ImapProvider implements EmailProvider {
           });
           const gmailRaw = client.capabilities.has('X-GM-EXT-1');
           const searches = toImapSearches(normalizedQuery, gmailRaw);
+          // Gmail's search is indexed and complete. Elsewhere a listing with no criteria reads the folder's
+          // messages instead of searching, since a server's search can disagree with what the folder holds.
+          const byFetch = !gmailRaw;
           const mailbox = client.mailbox || undefined;
           // A slow server-side search can outlast the caller's hard deadline, and a
           // server that sends nothing while it searches can outlast the connection.
@@ -1750,6 +1801,7 @@ export class ImapProvider implements EmailProvider {
                 // An open connection learns of new mail but not of its UIDs.
                 openTop: upperUid === undefined,
                 maxSpan,
+                byFetch,
               },
               {
                 deadlineAt: page.softDeadlineAt,
@@ -1789,8 +1841,8 @@ export class ImapProvider implements EmailProvider {
             const narrowedSearch = narrowed(search, found);
             const matches = await searchStep(async () =>
               searchDeadlineAt === undefined
-                ? (await client.search(narrowedSearch, { uid: true })) || []
-                : searchUntil(client, narrowedSearch, searchDeadlineAt),
+                ? matchingUids(client, narrowedSearch, byFetch)
+                : searchUntil(client, narrowedSearch, searchDeadlineAt, byFetch),
             );
             if (matches === undefined) {
               nextCursor = { v: 3, hash, folder: folderIndex };
@@ -1800,8 +1852,8 @@ export class ImapProvider implements EmailProvider {
             if (found === undefined) {
               found = matches;
             } else {
-              const matchingUids = new Set(matches);
-              found = found.filter((uid) => matchingUids.has(uid));
+              const matched = new Set(matches);
+              found = found.filter((uid) => matched.has(uid));
             }
             if (!found.length) break;
           }
@@ -1893,7 +1945,7 @@ export class ImapProvider implements EmailProvider {
           await this.saveLocations(pendingSaves);
         },
         searchClient,
-        false,
+        refresh,
         reselect,
       );
       foldersScanned += 1;

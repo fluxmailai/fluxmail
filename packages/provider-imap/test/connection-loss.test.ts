@@ -30,7 +30,7 @@ class MemoryStore implements ImapStateStore {
 
 type FetchBehavior = 'silent' | 'reset' | 'close';
 
-/** A plaintext IMAP server that answers until the first FETCH, then fails the connection. */
+/** A plaintext IMAP server that lists the folder's UIDs, then fails the connection on the first message FETCH. */
 async function startServer(onFetch: FetchBehavior) {
   const server: Server = createServer((socket: Socket) => {
     socket.setEncoding('utf8');
@@ -52,6 +52,8 @@ async function startServer(onFetch: FetchBehavior) {
           );
         } else if (command.includes('SEARCH')) {
           socket.write(`* SEARCH 1 2 3\r\n${tag} OK done\r\n`);
+        } else if (command === 'FETCH 1:* UID') {
+          socket.write(`* 1 FETCH (UID 1)\r\n* 2 FETCH (UID 2)\r\n* 3 FETCH (UID 3)\r\n${tag} OK done\r\n`);
         } else if (command.includes('FETCH')) {
           if (onFetch === 'reset') socket.resetAndDestroy();
           else if (onFetch === 'close') socket.end();

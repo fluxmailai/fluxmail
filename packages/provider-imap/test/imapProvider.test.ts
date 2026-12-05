@@ -1202,6 +1202,8 @@ describe('ImapProvider connection and pagination state', () => {
   ) {
     let selected = 'INBOX';
     let uids = initialUids;
+    // The UIDs the folder holds when they differ from what its search answers.
+    let folderUids: number[] | undefined;
     let uidValidity = 1n;
     const fake = {
       usable: true,
@@ -1210,6 +1212,7 @@ describe('ImapProvider connection and pagination state', () => {
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
+      noop: vi.fn(),
       list: vi.fn().mockResolvedValue(listedFolders),
       getMailboxLock: vi.fn(async (path: string) => {
         selected = path;
@@ -1235,12 +1238,30 @@ describe('ImapProvider connection and pagination state', () => {
       })),
       // One UID FETCH for a comma-separated UID set, served from fetchOne so tests
       // can keep shaping messages through it.
-      fetch: vi.fn(async function* (range: string, query: unknown, options: unknown) {
+      fetchMessages: vi.fn(async function* (range: string, query: unknown, options: unknown) {
         for (const uid of range.split(',').map(Number)) {
           const message = await fake.fetchOne(uid, query as never, options as never);
           if (message) yield message;
         }
       }),
+      // A FETCH of UIDs alone, which a listing with no criteria uses to read the
+      // folder's messages, as a message-number range or a UID range.
+      readUids: vi.fn(async (range: string, options?: { uid?: boolean }) => {
+        const held = folderUids ?? uids;
+        if (range === '1:*' && !options?.uid) return held;
+        const [lower, upper] = uidRange(range);
+        const inRange = held.filter((uid) => uid >= lower && uid <= upper);
+        // A range ending in * always includes the folder's last message.
+        const last = Math.max(...held);
+        return upper === Infinity && held.length && last < lower ? [last] : inRange;
+      }),
+      async *fetch(range: string, query: unknown, options?: { uid?: boolean }) {
+        if (!range.includes(':')) {
+          yield* fake.fetchMessages(range, query, options);
+          return;
+        }
+        for (const uid of await fake.readUids(range, options)) yield { uid };
+      },
     };
     return {
       provider: new ImapProvider({
@@ -1253,6 +1274,9 @@ describe('ImapProvider connection and pagination state', () => {
       setUids(next: number[]) {
         uids = next;
       },
+      setFolderUids(next: number[]) {
+        folderUids = next;
+      },
       setUidValidity(next: bigint) {
         uidValidity = next;
       },
@@ -1262,7 +1286,8 @@ describe('ImapProvider connection and pagination state', () => {
       search: fake.search,
       connect: fake.connect,
       fetchOne: fake.fetchOne,
-      fetch: fake.fetch,
+      fetch: fake.fetchMessages,
+      readUids: fake.readUids,
       download: fake.download,
       messageFlagsAdd: fake.messageFlagsAdd,
     };
@@ -1378,10 +1403,10 @@ describe('ImapProvider connection and pagination state', () => {
       expect(getMailboxLock.mock.calls.filter(([path]) => path === 'Old')).toHaveLength(3);
     });
 
-    it('searches again on a new connection when the server dropped the one with the listing', async () => {
-      const { provider, list, search, connect } = paginationProvider([2, 1]);
+    it('reads the folder again on a new connection when the server dropped the one with the listing', async () => {
+      const { provider, list, readUids, connect } = paginationProvider([2, 1]);
       await provider.listMessages({ folder: 'INBOX' });
-      search.mockRejectedValueOnce(Object.assign(new Error('Connection not available'), { code: 'NoConnection' }));
+      readUids.mockRejectedValueOnce(Object.assign(new Error('Connection not available'), { code: 'NoConnection' }));
 
       const page = await provider.listMessages({ folder: 'INBOX' });
 
@@ -1390,12 +1415,24 @@ describe('ImapProvider connection and pagination state', () => {
       expect(connect).toHaveBeenCalled();
     });
 
-    it('does not open a connection for a search or flag change that close() interrupted', async () => {
-      const { provider, list, search, connect, messageFlagsAdd } = movable();
+    it('searches again on a new connection when the server dropped the one with a filtered listing', async () => {
+      const { provider, list, search, connect } = paginationProvider([2, 1]);
+      await provider.listMessages({ folder: 'INBOX', read: false });
+      search.mockRejectedValueOnce(Object.assign(new Error('Connection not available'), { code: 'NoConnection' }));
+
+      const page = await provider.listMessages({ folder: 'INBOX', read: false });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-2', 'INBOX-1']);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(connect).toHaveBeenCalled();
+    });
+
+    it('does not open a connection for a listing or flag change that close() interrupted', async () => {
+      const { provider, list, readUids, connect, messageFlagsAdd } = movable();
       const dropped = () => Object.assign(new Error('Connection not available'), { code: 'NoConnection' });
       await provider.listMessages({ folder: 'INBOX' });
       connect.mockClear();
-      search.mockImplementationOnce(async () => {
+      readUids.mockImplementationOnce(async () => {
         await provider.close();
         throw dropped();
       });
@@ -1510,13 +1547,25 @@ describe('ImapProvider connection and pagination state', () => {
       }
     });
 
+    it('does not read a folder twice when the failure is not about folders', async () => {
+      const { provider, readUids } = paginationProvider([2, 1]);
+      await provider.listMessages({ folder: 'INBOX' });
+      readUids.mockClear();
+      readUids.mockRejectedValue(Object.assign(new Error('Socket timeout'), { code: 'ETIMEOUT' }));
+
+      await expect(provider.listMessages({ folder: 'INBOX' })).rejects.toMatchObject({ code: 'provider_unavailable' });
+      expect(readUids).toHaveBeenCalledOnce();
+    });
+
     it('does not search twice when the failure is not about folders', async () => {
       const { provider, search } = paginationProvider([2, 1]);
-      await provider.listMessages({ folder: 'INBOX' });
+      await provider.listMessages({ folder: 'INBOX', read: false });
       search.mockClear();
       search.mockRejectedValue(Object.assign(new Error('Socket timeout'), { code: 'ETIMEOUT' }));
 
-      await expect(provider.listMessages({ folder: 'INBOX' })).rejects.toMatchObject({ code: 'provider_unavailable' });
+      await expect(provider.listMessages({ folder: 'INBOX', read: false })).rejects.toMatchObject({
+        code: 'provider_unavailable',
+      });
       expect(search).toHaveBeenCalledOnce();
     });
 
@@ -1665,6 +1714,131 @@ describe('ImapProvider connection and pagination state', () => {
     expect(page.nextPageToken).toBeUndefined();
   });
 
+  describe('a search that disagrees with the folder', () => {
+    it('lists the messages the folder holds when its search leaves some out', async () => {
+      const { provider, search, readUids, setFolderUids } = paginationProvider([3, 2], undefined, undefined, {
+        uidNext: 6,
+        exists: 4,
+      });
+      setFolderUids([2, 3, 4, 5]);
+
+      const page = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 10 });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-5', 'INBOX-4', 'INBOX-3', 'INBOX-2']);
+      expect(page.exhausted).toBe(true);
+      expect(readUids).toHaveBeenCalledWith('1:*', undefined);
+      expect(search).not.toHaveBeenCalled();
+    });
+
+    it('leaves out messages a search still lists after they left the folder', async () => {
+      const { provider, setFolderUids } = paginationProvider([9, 3, 2], undefined, undefined, {
+        uidNext: 10,
+        exists: 2,
+      });
+      setFolderUids([2, 3]);
+
+      const page = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 10 });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-3', 'INBOX-2']);
+    });
+
+    it('pages through the folder from where the last page stopped', async () => {
+      const { provider, setFolderUids } = paginationProvider([5, 2], undefined, undefined, { uidNext: 6, exists: 4 });
+      setFolderUids([2, 3, 4, 5]);
+
+      const first = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 2 });
+      const second = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 2, pageToken: first.nextPageToken });
+
+      expect(first.items.map((message) => message.subject)).toEqual(['INBOX-5', 'INBOX-4']);
+      expect(second.items.map((message) => message.subject)).toEqual(['INBOX-3', 'INBOX-2']);
+      expect(second.exhausted).toBe(true);
+    });
+
+    it('lists each message once when the read also carries flag changes', async () => {
+      const { provider, readUids } = paginationProvider([], undefined, undefined, { uidNext: 6, exists: 3 });
+      // Flag changes another client made can arrive as extra FETCH rows, some without a UID.
+      readUids.mockResolvedValueOnce([5, 4, 4, undefined as never, 3]);
+
+      const page = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 10 });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-5', 'INBOX-4', 'INBOX-3']);
+    });
+
+    it('reads a large folder in UID ranges before the soft deadline', async () => {
+      const held = Array.from({ length: 2_500 }, (_, index) => 2_500 - index);
+      const { provider, search, readUids, setFolderUids } = paginationProvider([], undefined, undefined, {
+        uidNext: 2_501,
+        exists: 2_500,
+      });
+      setFolderUids(held);
+
+      const page = await provider.listMessages(
+        { folder: 'INBOX' },
+        { pageSize: 3, softDeadlineAt: Date.now() + 60_000 },
+      );
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-2500', 'INBOX-2499', 'INBOX-2498']);
+      expect(readUids.mock.calls.every(([range, options]) => range !== '1:*' && options?.uid === true)).toBe(true);
+      expect(search).not.toHaveBeenCalled();
+    });
+
+    it('keeps the search answer for a listing with criteria', async () => {
+      const { provider, readUids, setFolderUids } = paginationProvider([3], undefined, undefined, {
+        uidNext: 6,
+        exists: 4,
+      });
+      setFolderUids([2, 3, 4, 5]);
+
+      const page = await provider.listMessages({ folder: 'INBOX', read: false }, { pageSize: 10 });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-3']);
+      expect(readUids).not.toHaveBeenCalled();
+    });
+
+    it('keeps the search answer on Gmail, whose search is indexed', async () => {
+      const { provider, fake, search, readUids, setFolderUids } = paginationProvider([3, 2], undefined, undefined, {
+        uidNext: 6,
+        exists: 4,
+      });
+      fake.capabilities = new Map([['X-GM-EXT-1', true]]);
+      setFolderUids([2, 3, 4, 5]);
+
+      const page = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 10 });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-3', 'INBOX-2']);
+      expect(search).toHaveBeenCalled();
+      expect(readUids).not.toHaveBeenCalled();
+    });
+
+    it('lists mail that arrived after the connection last heard from the folder', async () => {
+      const { provider, fake, getMailboxLock, readUids } = paginationProvider([4], undefined, undefined, {
+        uidNext: 4,
+        exists: 0,
+      });
+      await provider.listMessages({ folder: 'INBOX' }, { pageSize: 10 });
+      // The folder is still open, so the client sends no SELECT and keeps its old count.
+      getMailboxLock.mockImplementation(async () => ({ release: vi.fn() }));
+      fake.noop.mockImplementation(async () => {
+        Object.assign(fake.mailbox, { uidNext: 5, exists: 1 });
+      });
+
+      const page = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 10 });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-4']);
+      expect(readUids).toHaveBeenCalledOnce();
+    });
+
+    it('lists nothing from an empty folder without reading it', async () => {
+      const { provider, fetch, readUids } = paginationProvider([7], undefined, undefined, { uidNext: 8, exists: 0 });
+
+      const page = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 10 });
+
+      expect(page.items).toEqual([]);
+      expect(readUids).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
   it('intersects IMAP results for every literal full-text term', async () => {
     const { provider, search } = paginationProvider([3, 2, 1]);
     search.mockImplementation(async (query: unknown) =>
@@ -1746,28 +1920,28 @@ describe('ImapProvider connection and pagination state', () => {
 
   it('stops after ten empty folders and resumes at the next folder', async () => {
     const folders = Array.from({ length: 12 }, (_, index) => folder(`Folder ${index + 1}`));
-    const { provider, search } = paginationProvider([], folders);
+    const { provider, readUids } = paginationProvider([], folders);
 
     const first = await provider.listMessages({}, { pageSize: 1 });
     expect(first).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'scan_limit', items: [] });
     expect(first.nextPageToken).toBeTruthy();
-    expect(search).toHaveBeenCalledTimes(10);
+    expect(readUids).toHaveBeenCalledTimes(10);
 
     const second = await provider.listMessages({}, { pageSize: 1, pageToken: first.nextPageToken });
     expect(second).toMatchObject({ exhausted: true, items: [] });
     expect(second.nextPageToken).toBeUndefined();
-    expect(search).toHaveBeenCalledTimes(12);
+    expect(readUids).toHaveBeenCalledTimes(12);
   });
 
-  it('searches past ten folders until the soft deadline', async () => {
+  it('reads past ten folders until the soft deadline', async () => {
     const folders = Array.from({ length: 12 }, (_, index) => folder(`Folder ${index + 1}`));
-    const { provider, search } = paginationProvider([], folders);
+    const { provider, readUids } = paginationProvider([], folders);
 
     const page = await provider.listMessages({}, { pageSize: 1, softDeadlineAt: Date.now() + 60_000 });
     expect(page).toMatchObject({ exhausted: true, items: [] });
     expect(page.incomplete).toBeUndefined();
     expect(page.nextPageToken).toBeUndefined();
-    expect(search).toHaveBeenCalledTimes(12);
+    expect(readUids).toHaveBeenCalledTimes(12);
   });
 
   it('returns a resumable page when the soft deadline is already reached', async () => {
@@ -1813,13 +1987,13 @@ describe('ImapProvider connection and pagination state', () => {
     });
   });
 
-  it('returns finished folders when a later folder search passes the soft deadline', async () => {
-    const { provider, search } = paginationProvider([1]);
-    // Hold the clock until the Sent search starts so a slow runner cannot pass the
+  it('returns finished folders when reading a later folder passes the soft deadline', async () => {
+    const { provider, readUids } = paginationProvider([1]);
+    // Hold the clock until the Sent read starts so a slow runner cannot pass the
     // deadline while INBOX is still being read.
     const startedAt = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
-    search.mockResolvedValueOnce([1]).mockImplementationOnce(() => {
+    readUids.mockResolvedValueOnce([1]).mockImplementationOnce(() => {
       clock.mockRestore();
       return new Promise<number[]>(() => {});
     });
@@ -1827,18 +2001,18 @@ describe('ImapProvider connection and pagination state', () => {
     const first = await provider
       .listMessages({}, { pageSize: 25, signal: new AbortController().signal, softDeadlineAt: startedAt + 20 })
       .finally(() => clock.mockRestore());
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(readUids).toHaveBeenCalledTimes(2);
     expect(first.items.map((message) => message.subject)).toEqual(['INBOX-1']);
     expect(first).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
 
-    search.mockResolvedValueOnce([5]);
+    readUids.mockResolvedValueOnce([5]);
     const second = await provider.listMessages({}, { pageSize: 25, pageToken: first.nextPageToken });
     expect(second.items.map((message) => message.subject)).toEqual(['Sent-5']);
     expect(second.exhausted).toBe(true);
   });
 
   it('preserves the resumed mailbox position when the soft deadline is already reached', async () => {
-    const { provider, search } = paginationProvider([3, 2, 1], [folder('INBOX')]);
+    const { provider, readUids } = paginationProvider([3, 2, 1], [folder('INBOX')]);
 
     const first = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 1 });
     const timedOut = await provider.listMessages(
@@ -1859,7 +2033,7 @@ describe('ImapProvider connection and pagination state', () => {
     });
     expect(timedOut.nextPageToken).toBe(first.nextPageToken);
     expect(resumed.items.map((message) => message.subject)).toEqual(['INBOX-2']);
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(readUids).toHaveBeenCalledTimes(2);
   });
 
   it('keeps metadata and unread state when shared IMAP enrichment fails', async () => {
@@ -2444,8 +2618,8 @@ describe('ImapProvider connection and pagination state', () => {
     expect(Math.max(...spans)).toBe(32_000);
   });
 
-  it('searches a small folder in one command', async () => {
-    const { provider, search } = paginationProvider([2, 1], [folder('INBOX')], undefined, {
+  it('reads a small folder in one command', async () => {
+    const { provider, readUids } = paginationProvider([2, 1], [folder('INBOX')], undefined, {
       uidNext: 3,
       exists: 2,
     });
@@ -2453,8 +2627,8 @@ describe('ImapProvider connection and pagination state', () => {
     const page = await provider.listMessages({ folder: 'INBOX' }, { softDeadlineAt: Date.now() + 60_000 });
 
     expect(page.items.map((message) => message.subject)).toEqual(['INBOX-2', 'INBOX-1']);
-    expect(search).toHaveBeenCalledTimes(1);
-    expect(search.mock.calls[0]![0].uid).toBeUndefined();
+    expect(readUids).toHaveBeenCalledOnce();
+    expect(readUids).toHaveBeenCalledWith('1:*', undefined);
   });
 });
 
