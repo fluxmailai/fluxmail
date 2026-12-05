@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP / CLI / REST] Listing an IMAP folder on a mail server other than Gmail now returns every message the folder holds, even when the mail server's search leaves some out or still lists messages that have left. Listings filtered by sender, recipient, subject, text, read state, star or date still depend on the server's search
+
 ## [0.34.0] - 2026-12-04
 
 ### Changed
