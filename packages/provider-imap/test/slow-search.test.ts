@@ -1,7 +1,7 @@
 import { createServer, type Server, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ImapFlow } from 'imapflow';
-import { isEmailError, type MessageSearchPage } from '@fluxmail/core';
+import { isEmailError, type EmailQuery, type MessageSearchPage } from '@fluxmail/core';
 import { ImapProvider } from '../src/imapProvider.js';
 import type { ImapMessageLocation, ImapStateStore } from '../src/types.js';
 
@@ -46,10 +46,17 @@ interface SlowServer {
   matches: number[];
   /** How long the server reads each message a search covers, like one without a text index. */
   msPerMessage: number;
+  /**
+   * With folder, every search takes as long as one of the whole folder, however few messages it covers,
+   * like Yahoo's and AOL's servers.
+   */
+  searchCost?: 'covered' | 'folder';
+  /** The day of January 2026 each message arrived. Every message arrived on the 1st without it. */
+  dayOf?: (uid: number) => number;
 }
 
 /** A plaintext IMAP server that takes time to answer a search in proportion to the messages it covers. */
-async function startServer({ messages, matches, msPerMessage }: SlowServer) {
+async function startServer({ messages, matches, msPerMessage, searchCost = 'covered', dayOf = () => 1 }: SlowServer) {
   const searched: string[] = [];
   const server: Server = createServer((socket: Socket) => {
     sockets.add(socket);
@@ -80,13 +87,14 @@ async function startServer({ messages, matches, msPerMessage }: SlowServer) {
           const found = matches.filter((uid) => covered.has(uid));
           setTimeout(
             () => write(`* SEARCH ${found.join(' ')}\r\n${tag} OK done\r\n`),
-            covered.size * msPerMessage,
+            (searchCost === 'folder' ? messages : covered.size) * msPerMessage,
           ).unref();
         } else if (command.startsWith('UID FETCH')) {
           const uids = sequenceUids(words[2]!, messages);
           const rows = uids.map(
             (uid, index) =>
-              `* ${index + 1} FETCH (UID ${uid} FLAGS () INTERNALDATE "01-Jan-2026 00:00:00 +0000" ` +
+              `* ${index + 1} FETCH (UID ${uid} FLAGS () ` +
+              `INTERNALDATE "${String(dayOf(uid)).padStart(2, '0')}-Jan-2026 12:00:00 +0000" ` +
               `ENVELOPE (NIL "Invoice ${uid}" NIL NIL NIL NIL NIL NIL NIL "<${uid}@example.com>") ` +
               `BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 1 1))\r\n`,
           );
@@ -145,10 +153,11 @@ async function slowProvider(options: SlowServer, { socketTimeoutMs = SOCKET_TIME
         logger: false,
       }),
   });
-  const search = (text: string, pageToken?: string) =>
+  const search = (text: string | EmailQuery, pageToken?: string) =>
     provider!.listMessages(
-      { folder: 'INBOX', text },
+      { folder: 'INBOX', ...(typeof text === 'string' ? { text } : text) },
       {
+        pageSize: 10,
         signal: new AbortController().signal,
         softDeadlineAt: Date.now() + SOFT_BUDGET_MS,
         ...(pageToken ? { pageToken } : {}),
@@ -211,5 +220,50 @@ describe('IMAP text search on a server that reads every message', () => {
     expect(error.data).toEqual({ reason: 'search_timeout', exhausted: false });
     expect(error.message).toMatch(/took too long/);
     expect((error as { cause?: Error }).cause?.message).toMatch(/Socket timeout/);
+  });
+});
+
+describe('IMAP date search on a server that searches the whole folder every time', () => {
+  // 3,000 messages, 100 a day from January 1 to 30. A search takes 3 seconds however few messages it covers,
+  // twice the page's soft budget.
+  const yahooLike = {
+    messages: 3_000,
+    matches: Array.from({ length: 3_000 }, (_, index) => index + 1),
+    msPerMessage: 1,
+    searchCost: 'folder' as const,
+    dayOf: (uid: number) => Math.ceil(uid / 100),
+  };
+
+  it('lists a date range from arrival dates without a server search', async () => {
+    const { search, searched } = await slowProvider(yahooLike);
+
+    const page = await search({ after: '2026-01-29' });
+
+    expect(page.items.map((message) => message.subject)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `Invoice ${3_000 - index}`),
+    );
+    expect(page.incomplete).toBeUndefined();
+    expect(searched).toEqual([]);
+  });
+
+  it('keeps the exact boundaries of a date range', async () => {
+    const { search } = await slowProvider(yahooLike);
+
+    const page = await search({ after: '2026-01-15', before: '2026-01-16' });
+
+    // January 15 holds UIDs 1,401 to 1,500. The server-side range is a day wider on each side.
+    expect(page.items.map((message) => message.subject)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `Invoice ${1_500 - index}`),
+    );
+  });
+
+  it('searches other criteria only in the messages from those dates', async () => {
+    const { search, searched } = await slowProvider({ ...yahooLike, searchCost: 'covered', matches: [2_950, 2_990] });
+
+    const page = await search({ text: 'invoice', after: '2026-01-29' });
+
+    expect(page.items.map((message) => message.subject)).toEqual(['Invoice 2990', 'Invoice 2950']);
+    // The dates widen to January 28, which starts at UID 2,701. The first range is the newest 500 UIDs.
+    expect(searched[0]).toBe('2701:3000');
   });
 });
