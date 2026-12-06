@@ -4,9 +4,11 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-06
+
 ### Fixed
 
-- [MCP / CLI / REST] Listing an IMAP folder on a mail server other than Gmail now returns every message the folder holds, even when the mail server's search leaves some out or still lists messages that have left. Listings filtered by sender, recipient, subject, text, read state, star or date still depend on the server's search ([#386](https://github.com/fluxmailai/fluxmail/pull/386))
+- [MCP / CLI / REST] Return every message an IMAP folder holds when listing it on a mail server other than Gmail, even when the server's search leaves some out or still lists messages that have left. Listings filtered by sender, recipient, subject, text, read state, star or date still depend on the server's search ([#386](https://github.com/fluxmailai/fluxmail/pull/386))
 
 ## [0.34.0] - 2026-12-04
 
@@ -689,7 +691,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.34.1...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -731,3 +733,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.33.1]: https://github.com/fluxmailai/fluxmail/compare/v0.33.0...v0.33.1
 [0.33.2]: https://github.com/fluxmailai/fluxmail/compare/v0.33.1...v0.33.2
 [0.34.0]: https://github.com/fluxmailai/fluxmail/compare/v0.33.2...v0.34.0
+[0.34.1]: https://github.com/fluxmailai/fluxmail/compare/v0.34.0...v0.34.1
