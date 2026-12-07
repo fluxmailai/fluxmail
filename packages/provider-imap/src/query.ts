@@ -7,7 +7,18 @@ function utcDate(value: string, offsetDays = 0): Date {
   return date;
 }
 
-export function toImapSearches(input: EmailQuery, supportsGmailRaw: boolean): SearchObject[] {
+/**
+ * The IMAP searches for a query, run in order, each over the messages the ones before matched. With
+ * datesFirst, a query with a date range and other criteria searches the dates on their own first, so a
+ * caller that reads dates from the messages themselves gives the server only those messages to search.
+ * The later searches keep the dates for a server that searches the whole range when the matches are too
+ * spread out to list.
+ */
+export function toImapSearches(
+  input: EmailQuery,
+  supportsGmailRaw: boolean,
+  { datesFirst = false }: { datesFirst?: boolean } = {},
+): SearchObject[] {
   const normalized = normalizeEmailQuery(input);
   if (!normalized.success) {
     throw new EmailError('invalid_request', normalized.diagnostics.map((item) => item.message).join(' '), {
@@ -32,5 +43,12 @@ export function toImapSearches(input: EmailQuery, supportsGmailRaw: boolean): Se
     search.gmraw = query.rawProviderQuery;
   }
   const textTerms = query.text?.split(' ') ?? [];
-  return textTerms.length ? textTerms.map((text) => ({ ...search, text })) : [search];
+  const searches = textTerms.length ? textTerms.map((text) => ({ ...search, text })) : [search];
+  const { since, before, ...criteria } = search;
+  const otherCriteria = textTerms.length > 0 || Object.keys(criteria).length > 1;
+  if (datesFirst && (since || before) && otherCriteria) {
+    const dates: SearchObject = { all: true, ...(since ? { since } : {}), ...(before ? { before } : {}) };
+    return [dates, ...searches];
+  }
+  return searches;
 }

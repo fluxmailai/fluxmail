@@ -32,6 +32,21 @@ describe('toImapSearches', () => {
     expect(toImapSearches({}, false)[0]).not.toHaveProperty('seen');
   });
 
+  it('searches the dates first when asked', () => {
+    const since = new Date('2026-01-31T00:00:00.000Z');
+    expect(
+      toImapSearches({ from: 'ann@example.com', text: 'a b', after: '2026-02-01' }, false, { datesFirst: true }),
+    ).toEqual([
+      { all: true, since },
+      { all: true, from: 'ann@example.com', since, text: 'a' },
+      { all: true, from: 'ann@example.com', since, text: 'b' },
+    ]);
+    expect(toImapSearches({ after: '2026-02-01' }, false, { datesFirst: true })).toEqual([{ all: true, since }]);
+    expect(toImapSearches({ from: 'ann@example.com' }, false, { datesFirst: true })).toEqual([
+      { all: true, from: 'ann@example.com' },
+    ]);
+  });
+
   it('rejects invalid dates', () => {
     expect(() => toImapSearches({ after: 'yesterday' }, false)).toThrow(/YYYY-MM-DD/);
   });

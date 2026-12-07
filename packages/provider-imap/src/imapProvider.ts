@@ -487,12 +487,28 @@ async function searchStep<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * A search for the next word of a text query. It covers only the messages that
- * matched the words before it when they are few enough to list, so a server
- * that reads every message for a text search reads each one once.
+ * A search for the next word of a text query, or for a query's other criteria
+ * after its dates. It covers only the messages that matched the searches before
+ * it when their UID set is short enough to list, so a server that reads every
+ * message for a search reads each one once.
  */
 function narrowed(search: SearchObject, matched: number[] | undefined): SearchObject {
-  return matched?.length && matched.length <= SEARCH_NARROW_UIDS ? { ...search, uid: matched.join(',') } : search;
+  if (!matched?.length) return search;
+  const ranges = uidRanges(matched);
+  return ranges.length <= SEARCH_NARROW_RANGES ? { ...search, uid: ranges.join(',') } : search;
+}
+
+/** UIDs as the parts of an IMAP UID set, with runs of consecutive UIDs as ranges such as `5:9`. */
+function uidRanges(uids: number[]): string[] {
+  const sorted = [...new Set(uids)].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let start = 0; start < sorted.length;) {
+    let end = start;
+    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end]! + 1) end += 1;
+    ranges.push(end === start ? `${sorted[start]}` : `${sorted[start]}:${sorted[end]}`);
+    start = end + 1;
+  }
+  return ranges;
 }
 
 /**
@@ -503,7 +519,7 @@ async function searchUntil(
   client: ImapFlow,
   search: SearchObject,
   deadlineAt: number,
-  byFetch = false,
+  byFetch: FetchAnswers = 'none',
 ): Promise<number[] | undefined> {
   const pending = matchingUids(client, search, byFetch);
   pending.catch(() => {});
@@ -553,8 +569,11 @@ const SEARCH_WINDOW_TARGET_MS = 2_000;
 const SEARCH_FIRST_WINDOW_MS = 10_000;
 /** The share of the time left that the next range may be expected to take. */
 const SEARCH_WINDOW_TIME_SHARE = 0.75;
-/** The most matches a later word's search lists by UID instead of searching the range again. */
-const SEARCH_NARROW_UIDS = 200;
+/**
+ * The most UIDs and UID ranges a later search lists instead of searching the
+ * range again. Matches of a date range are mostly consecutive, so few ranges.
+ */
+const SEARCH_NARROW_RANGES = 200;
 /**
  * How long to wait before connecting again after the server closed a new
  * connection. A server at its connection limit often accepts one once another
@@ -645,7 +664,7 @@ interface SearchWindows {
 async function searchWindows(
   client: ImapFlow,
   searches: SearchObject[],
-  folder: { topUid: number; openTop: boolean; maxSpan: number; byFetch: boolean },
+  folder: { topUid: number; openTop: boolean; maxSpan: number; byFetch: FetchAnswers },
   time: { deadlineAt: number; raceDeadline: boolean; firstRangeMs: number },
   wanted: number,
   firstSpan: number,
@@ -662,7 +681,10 @@ async function searchWindows(
     const started = Date.now();
     const raceUntil = finished ? time.deadlineAt : Math.max(time.deadlineAt, started + time.firstRangeMs);
     let matches: number[] | undefined;
-    for (const search of searches) {
+    // The range matched no dates, so the server never searched its other criteria and its time says
+    // nothing about how long those take.
+    let criteriaSkipped = false;
+    for (const [index, search] of searches.entries()) {
       const ranged = narrowed({ ...search, uid: `${lower}:${open ? '*' : upper}` }, matches);
       const answer = await searchStep(async () =>
         time.raceDeadline
@@ -685,7 +707,10 @@ async function searchWindows(
       const range = open ? answer.filter((uid) => uid >= lower) : answer;
       const inRange = new Set(range);
       matches = matches === undefined ? range : matches.filter((uid) => inRange.has(uid));
-      if (!matches.length) break;
+      if (!matches.length) {
+        criteriaSkipped = searches.slice(index + 1).some((later) => !answeredByFetch(later, folder.byFetch));
+        break;
+      }
     }
     // A range can match more UIDs than a spread argument list allows.
     for (const uid of matches ?? []) uids.push(uid);
@@ -696,7 +721,10 @@ async function searchWindows(
     const now = Date.now();
     const elapsed = now - started;
     const msPerUid = elapsed / span;
-    if (elapsed < SEARCH_WINDOW_TARGET_MS / 4) span = Math.min(folder.maxSpan, span * 4);
+    if (criteriaSkipped) {
+      // Keep the span, so the first range that matches the dates doesn't search more than the server has
+      // been seen to answer in time.
+    } else if (elapsed < SEARCH_WINDOW_TARGET_MS / 4) span = Math.min(folder.maxSpan, span * 4);
     else if (elapsed > SEARCH_WINDOW_TARGET_MS) span = Math.max(SEARCH_WINDOW_MIN_UIDS, Math.floor(span / 2));
     if (uids.length >= wanted) return { uids, span, upperUid: upper };
     if (now >= time.deadlineAt) return { uids, span, upperUid: upper, timedOut: true };
@@ -709,30 +737,54 @@ async function searchWindows(
   return { uids, span };
 }
 
-/** A search with no criteria but a UID range, which every message in the range matches. */
-function matchesEveryMessage(search: SearchObject): boolean {
-  return Object.entries(search).every(([key, value]) => (key === 'all' && value === true) || key === 'uid');
+/**
+ * Which searches read the folder's messages instead of asking the server: none, those with no criteria but a
+ * UID range, or also those with dates, which each message's arrival date answers.
+ */
+type FetchAnswers = 'none' | 'unfiltered' | 'dates';
+
+function answeredByFetch(search: SearchObject, byFetch: FetchAnswers): boolean {
+  if (byFetch === 'none') return false;
+  return Object.entries(search).every(
+    ([key, value]) =>
+      (key === 'all' && value === true) ||
+      key === 'uid' ||
+      (byFetch === 'dates' && (key === 'since' || key === 'before') && value instanceof Date),
+  );
 }
 
 /**
- * The UIDs a search matches. With byFetch, a search with no criteria reads the UIDs of the folder's messages
- * instead of asking the server to search. Some servers, such as iCloud's, answer a search from an index that
- * can leave out messages the folder holds, or still list ones it no longer does.
+ * The UIDs a search matches. With byFetch, a search with no criteria, or none but dates, reads the UIDs and arrival
+ * dates of the folder's messages instead of asking the server to search. Some servers, such as iCloud's,
+ * answer a search from an index that can leave out messages the folder holds, or still list ones it no longer
+ * does. Others, such as Yahoo's and AOL's, take as long to search a few hundred messages of a large folder as
+ * the whole folder, while reading arrival dates takes a fraction of a second.
  */
-async function matchingUids(client: ImapFlow, search: SearchObject, byFetch: boolean): Promise<number[]> {
-  if (!byFetch || !matchesEveryMessage(search)) return (await client.search(search, { uid: true })) || [];
+async function matchingUids(client: ImapFlow, search: SearchObject, byFetch: FetchAnswers): Promise<number[]> {
+  if (!answeredByFetch(search, byFetch)) return (await client.search(search, { uid: true })) || [];
   // Some servers refuse a message-number range in an empty folder. The caller refreshed the count.
   if (typeof search.uid !== 'string' && client.mailbox && client.mailbox.exists === 0) return [];
   const inSet = typeof search.uid === 'string' ? uidSetMatcher(search.uid) : () => true;
+  const since = search.since instanceof Date ? search.since.getTime() : undefined;
+  const before = search.before instanceof Date ? search.before.getTime() : undefined;
+  const dated = since !== undefined || before !== undefined;
+  const query = { uid: true, ...(dated ? { internalDate: true } : {}) };
   const messages =
-    typeof search.uid === 'string'
-      ? client.fetch(search.uid, { uid: true }, { uid: true })
-      : client.fetch('1:*', { uid: true });
+    typeof search.uid === 'string' ? client.fetch(search.uid, query, { uid: true }) : client.fetch('1:*', query);
   // A FETCH can also carry flag changes another client made meanwhile, which may
   // repeat a message, fall outside the range or have no UID.
   const uids = new Set<number>();
   for await (const message of messages) {
-    if (Number.isSafeInteger(message.uid) && message.uid > 0 && inSet(message.uid)) uids.add(message.uid);
+    if (!Number.isSafeInteger(message.uid) || message.uid <= 0 || !inSet(message.uid)) continue;
+    // The dates are a day wider than the query's, and each listed message is checked against its exact
+    // range. A response without the arrival date asked for is another client's flag change.
+    if (dated) {
+      const arrived = message.internalDate === undefined ? NaN : new Date(message.internalDate).getTime();
+      if (Number.isNaN(arrived)) continue;
+      if (since !== undefined && arrived < since) continue;
+      if (before !== undefined && arrived >= before) continue;
+    }
+    uids.add(message.uid);
   }
   return [...uids];
 }
@@ -1716,9 +1768,11 @@ export class ImapProvider implements EmailProvider {
     // Hash the resolved paths rather than the folder as typed, so either Unicode spelling of a name
     // continues the same pages.
     const hash = cursorHash({ query: normalizedQuery, paths });
-    // A listing with no criteria may read the folder's messages, so a connection that already had the
-    // folder open asks the server about mail that arrived or left since.
-    const refresh = toImapSearches(normalizedQuery, true).every(matchesEveryMessage);
+    // A listing with no criteria but dates may read the folder's messages, so a connection that already
+    // had the folder open asks the server about mail that arrived or left since.
+    const refresh = toImapSearches(normalizedQuery, true, { datesFirst: true }).some((search) =>
+      answeredByFetch(search, 'dates'),
+    );
     const cursor = decodeCursor(page?.pageToken, hash);
     const pageSize = Math.min(Math.max(page?.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
     const items: Message[] = [];
@@ -1769,26 +1823,33 @@ export class ImapProvider implements EmailProvider {
             ...(span !== undefined ? { span } : {}),
           });
           const gmailRaw = client.capabilities.has('X-GM-EXT-1');
-          const searches = toImapSearches(normalizedQuery, gmailRaw);
-          // Gmail's search is indexed and complete. Elsewhere a listing with no criteria reads the folder's
-          // messages instead of searching, since a server's search can disagree with what the folder holds.
-          const byFetch = !gmailRaw;
           const mailbox = client.mailbox || undefined;
+          const firstSpan = query.text ? SEARCH_WINDOW_TEXT_UIDS : SEARCH_WINDOW_UIDS;
+          // Gmail indexes its search. Other servers may read every message, so a
+          // large folder is searched in UID ranges that each finish quickly.
+          const windowed =
+            page?.softDeadlineAt !== undefined &&
+            !gmailRaw &&
+            typeof mailbox?.uidNext === 'number' &&
+            mailbox.exists > firstSpan;
+          // Gmail's search is indexed and complete. Elsewhere a listing with no criteria reads the folder's
+          // messages instead of searching, since a server's search can disagree with what the folder holds. One
+          // searched in ranges, or in a small folder, also reads their arrival dates, since some servers take as
+          // long to search a few messages as the whole folder. The server then searches any other criteria only
+          // in the messages from those dates.
+          const byFetch: FetchAnswers = gmailRaw
+            ? 'none'
+            : windowed || (mailbox?.exists ?? Infinity) <= SEARCH_WINDOW_UIDS
+              ? 'dates'
+              : 'unfiltered';
+          const searches = toImapSearches(normalizedQuery, gmailRaw, { datesFirst: byFetch === 'dates' });
           // A slow server-side search can outlast the caller's hard deadline, and a
           // server that sends nothing while it searches can outlast the connection.
           // A search in UID ranges stops at the soft deadline. A search of a whole
           // folder does once this page has finished a folder, and returns what the
           // page has. The dedicated search connection is closed afterwards.
           const searchDeadlineAt = searchClient && foldersScanned > 0 ? page?.softDeadlineAt : undefined;
-          const firstSpan = query.text ? SEARCH_WINDOW_TEXT_UIDS : SEARCH_WINDOW_UIDS;
-          // Gmail indexes its search. Other servers may read every message, so a
-          // large folder is searched in UID ranges that each finish quickly.
-          if (
-            page?.softDeadlineAt !== undefined &&
-            !gmailRaw &&
-            typeof mailbox?.uidNext === 'number' &&
-            mailbox.exists > firstSpan
-          ) {
+          if (windowed && page?.softDeadlineAt !== undefined && typeof mailbox?.uidNext === 'number') {
             const resumed = folderIndex === cursor.folder ? cursor : undefined;
             // A folder this small was one search before, so its ranges may grow to cover all of
             // it. Deleted mail can leave its few messages spread over many UIDs.

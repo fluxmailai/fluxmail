@@ -1065,7 +1065,7 @@ function testCredentials(saveSent = true) {
 
 /** The bounds of a UID range such as 8001:10000 or 8001:*. */
 function uidRange(range: string): [number, number] {
-  const [lower, upper] = range.split(':');
+  const [lower, upper = lower] = range.split(':');
   return [Number(lower), upper === '*' ? Infinity : Number(upper)];
 }
 
@@ -1221,6 +1221,11 @@ describe('ImapProvider connection and pagination state', () => {
       }),
       search: vi.fn(async (query: { uid?: string }) => {
         if (!query.uid) return uids;
+        // A search narrowed to the matches of the one before lists their UIDs.
+        if (query.uid.includes(',')) {
+          const parts = query.uid.split(',').map(uidRange);
+          return uids.filter((uid) => parts.some(([lower, upper]) => uid >= lower && uid <= upper));
+        }
         const [lower, upper] = uidRange(query.uid);
         const matches = uids.filter((uid) => uid >= lower && uid <= upper);
         // A range ending in * always includes the folder's last message.
@@ -1260,7 +1265,10 @@ describe('ImapProvider connection and pagination state', () => {
           yield* fake.fetchMessages(range, query, options);
           return;
         }
-        for (const uid of await fake.readUids(range, options)) yield { uid };
+        const dated = (query as { internalDate?: boolean }).internalDate;
+        for (const uid of await fake.readUids(range, options)) {
+          yield dated ? { uid, internalDate: new Date('2026-01-01T00:00:00Z') } : { uid };
+        }
       },
     };
     return {
@@ -2595,6 +2603,27 @@ describe('ImapProvider connection and pagination state', () => {
       '317501:829500',
       '1:317500',
     ]);
+  });
+
+  it('reads arrival dates in a large folder only when it searches in ranges', async () => {
+    const size = { uidNext: 10_001, exists: 10_000 };
+    const ranged = paginationProvider([9_800], [folder('INBOX')], undefined, size);
+
+    const page = await ranged.provider.listMessages(
+      { folder: 'INBOX', after: '2025-01-01' },
+      { softDeadlineAt: Date.now() + 60_000 },
+    );
+
+    expect(page.items.map((message) => message.subject)).toEqual(['INBOX-9800']);
+    expect(ranged.search).not.toHaveBeenCalled();
+
+    // Without a deadline the folder is searched in one command, which an indexed server answers at once,
+    // so the server searches the dates instead of every arrival date being read.
+    const whole = paginationProvider([9_800], [folder('INBOX')], undefined, size);
+    const unranged = await whole.provider.listMessages({ folder: 'INBOX', after: '2025-01-01' });
+
+    expect(unranged.items.map((message) => message.subject)).toEqual(['INBOX-9800']);
+    expect(whole.search).toHaveBeenCalledWith(expect.objectContaining({ since: expect.any(Date) }), { uid: true });
   });
 
   it('limits how far a search range grows', async () => {
