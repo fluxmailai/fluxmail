@@ -83,14 +83,14 @@
     "better-sqlite3": "^13.2.0",
     "commander": "^15.1.0",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.20",
+    "hono": "^4.13.23",
     "imapflow": "^2.12.2",
     "mime-types": "^3.0.2",
     "nodemailer": "^10.6.1",
     "postal-mime": "^4.2.1",
-    "posthog-node": "^6.0.6",
+    "posthog-node": "^6.2.0",
     "smol-toml": "^1.9.1",
-    "unpdf": "2.2.1",
+    "unpdf": "2.2.3",
     "update-notifier": "7.3.1",
     "zod": "^4.6.7"
   },
@@ -98,7 +98,7 @@
     "@modelcontextprotocol/node": "2.1.2",
     "@types/better-sqlite3": "^9.6.0",
     "@types/mime-types": "^3.0.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/update-notifier": "6.0.9"
   }
 }
