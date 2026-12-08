@@ -158,7 +158,7 @@ export interface Thread {
   id: string;
   subject: string;
   messages: Message[];
-  /** The search for the thread's messages stopped at its time limit, so some may be missing. */
+  /** The search for the thread's messages stopped at its time limit or couldn't open a folder, so some may be missing. */
   incomplete?: true;
 }
 

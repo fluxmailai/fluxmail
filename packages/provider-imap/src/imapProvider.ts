@@ -207,6 +207,10 @@ interface Cursor {
   span?: number;
   /** The page before stopped at a search the server hadn't answered, before it could fetch its matches. */
   retry?: true;
+  /** An earlier page left out a folder it couldn't open, so the search can't be exhausted. */
+  skipped?: true;
+  /** Every folder before this one was left out, so a page that opens none of the rest fails. */
+  noneOpened?: true;
 }
 
 function parseHeaders(raw: Buffer | undefined, includeSelected = false): ParsedHeaders {
@@ -282,6 +286,8 @@ function decodeCursor(value: string | undefined, hash: string): Cursor {
       (parsed.uidValidity !== undefined && typeof parsed.uidValidity !== 'string') ||
       (parsed.span !== undefined && (!Number.isInteger(parsed.span) || parsed.span < 1)) ||
       (parsed.retry !== undefined && parsed.retry !== true) ||
+      (parsed.skipped !== undefined && parsed.skipped !== true) ||
+      (parsed.noneOpened !== undefined && parsed.noneOpened !== true) ||
       (parsed.v === 3 && parsed.upperUid !== undefined && (!parsed.mailbox || !parsed.uidValidity))
     ) {
       throw new Error();
@@ -618,9 +624,9 @@ function staleListing(error: unknown): boolean {
 }
 
 /**
- * A folder whose SELECT reply couldn't be used, even after the reconnect withMailbox makes on its own
- * connection, such as one without a UIDVALIDITY. Some servers answer this way for one folder every time,
- * so a search of several folders goes on without it.
+ * A folder whose SELECT reply couldn't be used, such as one without a UIDVALIDITY, even after withMailbox
+ * selected it once more. Some servers answer this way for one folder every time, so a search of several
+ * folders goes on without it.
  */
 function unreadableFolder(error: unknown): error is EmailError {
   return (
@@ -1534,6 +1540,7 @@ export class ImapProvider implements EmailProvider {
     reselect = true,
   ): Promise<T> {
     const closes = this.closes;
+    let selectAgain = false;
     for (let attempt = 0; ; attempt++) {
       const client = clientOverride ?? (await this.client());
       let lock;
@@ -1541,6 +1548,9 @@ export class ImapProvider implements EmailProvider {
       try {
         const opened = client.mailbox;
         lock = await imapStep('select', () => client.getMailboxLock(path));
+        // imapflow keeps a folder open after a SELECT without UIDVALIDITY, so the lock doesn't select it again.
+        if (selectAgain && client.mailbox && !client.mailbox.uidValidity)
+          await imapStep('select', () => client.mailboxOpen(path));
         // imapflow skips SELECT for the folder that is already open.
         if (refresh && opened && client.mailbox === opened) await imapStep('select', () => client.noop());
         const uidValidity = client.mailbox && client.mailbox.uidValidity?.toString();
@@ -1568,6 +1578,17 @@ export class ImapProvider implements EmailProvider {
         ) {
           if (this.imap === client) this.imap = undefined;
           client.close();
+          continue;
+        }
+        // A caller's own connection that is still usable selects the folder once more instead.
+        if (
+          retry &&
+          clientOverride &&
+          client.usable &&
+          mapped.failure?.phase === 'select' &&
+          mapped.failure.reason === 'invalid_response'
+        ) {
+          selectAgain = true;
           continue;
         }
         // The connection stays usable after a refused SELECT, so it selects again.
@@ -2055,12 +2076,15 @@ export class ImapProvider implements EmailProvider {
       foldersScanned += 1;
       if (nextCursor) break searchFolders;
     }
-    // A search that couldn't open any of its folders has nothing to show for them.
-    if (skipped && !foldersScanned && !nextCursor && !page?.pageToken) throw skipped;
+    const anySkipped = foldersSkipped > 0 || cursor.skipped === true;
+    const noneOpened = !foldersScanned && (!page?.pageToken || cursor.noneOpened === true);
+    // A search that couldn't open any of its folders so far has nothing to show for them.
+    if (skipped && noneOpened) throw skipped;
+    if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true, ...(noneOpened ? { noneOpened } : {}) };
 
     const out: MessageSearchPage = {
       items,
-      exhausted: !nextCursor && folderIndex >= paths.length && !foldersSkipped,
+      exhausted: !nextCursor && folderIndex >= paths.length && !anySkipped,
       ...(diagnostics.length ? { diagnostics } : {}),
       ...(localFilter ? { inspectedCandidates } : {}),
     };
@@ -2348,14 +2372,23 @@ export class ImapProvider implements EmailProvider {
     // A draft another mail app saved again takes over the location of its new
     // copy if Drafts was listed first, which removes that copy's stored ID.
     const removed = new Set<string>();
+    const closes = this.closes;
+    // Folders that couldn't be opened, whose messages the thread leaves out, and the first one's error.
+    const unreadablePaths = new Set<string>();
+    let unreadable: EmailError | undefined;
     // One at a time, as the mailbox lock would run them anyway.
     const fetchAll = async (locations: ImapMessageLocation[]) => {
       for (const location of locations) {
-        if (byId.has(location.id) || removed.has(location.id)) continue;
+        if (byId.has(location.id) || removed.has(location.id) || unreadablePaths.has(location.mailboxPath)) continue;
         try {
           const message = await this.fetchLocation(location, true, false, removed);
           byId.set(message.id, message);
         } catch (error) {
+          if (unreadableFolder(error) && this.closes === closes) {
+            unreadable ??= error;
+            unreadablePaths.add(location.mailboxPath);
+            continue;
+          }
           // A message another mail app deleted is left out.
           if (!(error instanceof EmailError) || error.code !== 'not_found') throw error;
         }
@@ -2368,13 +2401,14 @@ export class ImapProvider implements EmailProvider {
     let locations = await this.options.store.listByThreadId(id);
     let incomplete = false;
     if (!opts?.storedOnly) {
-      incomplete = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt);
+      incomplete = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt, unreadablePaths);
       locations = await this.options.store.listByThreadId(id);
     }
     await fetchAll(locations);
     const messages = [...byId.values()].filter((message) => !removed.has(message.id));
-    if (!messages.length) throw new EmailError('not_found', `No thread with id "${id}"`);
+    if (!messages.length) throw unreadable ?? new EmailError('not_found', `No thread with id "${id}"`);
     messages.sort((a, b) => a.date.localeCompare(b.date));
+    if (unreadablePaths.size) incomplete = true;
     return { id, subject: messages[0]?.subject ?? '', messages, ...(incomplete ? { incomplete: true as const } : {}) };
   }
 
@@ -2387,12 +2421,12 @@ export class ImapProvider implements EmailProvider {
     id: string,
     stored: ImapMessageLocation[],
     deadlineAt: number | undefined,
+    /** Folders that couldn't be opened. The search leaves them out and adds any it can't open. */
+    unreadable: Set<string>,
   ): Promise<boolean> {
     let locations = stored;
     const folders = await this.refreshFolders();
     const searched = new Set<string>();
-    // Folders the search couldn't open. They leave the thread incomplete and aren't tried again.
-    const unreadable = new Set<string>();
     const closes = this.closes;
     let incomplete = false;
     const pastDeadline = () => {

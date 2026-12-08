@@ -188,6 +188,24 @@ describe('CLI email commands', () => {
     });
   });
 
+  it('keeps the warnings from every listing page', async () => {
+    const skipped = { code: 'folder_unavailable', severity: 'warning', message: 'Left out "Broken".' };
+    const typo = { code: 'possible_operator_typo', severity: 'warning', message: 'Did you mean from:?' };
+    setupRemote((request) =>
+      request.url.searchParams.has('pageToken')
+        ? envelope([{ id: 'm2' }], { meta: { exhausted: false, diagnostics: [typo] } })
+        : envelope([{ id: 'm1' }], {
+            meta: { nextPageToken: 'next-1', exhausted: false, diagnostics: [typo, skipped] },
+          }),
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await run(['emails', 'list', '--all']);
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+      data: [{ id: 'm1' }, { id: 'm2' }],
+      meta: { exhausted: false, diagnostics: [typo, skipped] },
+    });
+  });
+
   it('retries a listing page after a provider error without losing earlier pages', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     let failures = 2;
