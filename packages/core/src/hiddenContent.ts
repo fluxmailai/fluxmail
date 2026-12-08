@@ -143,6 +143,8 @@ const ABSOLUTE_FONT_UNITS: Readonly<Record<string, number>> = {
   mm: 96 / 25.4,
   q: 96 / 101.6,
 };
+/** Values that leave the size where the parent set it. */
+const INHERITED_SIZE = new Set(['inherit', 'unset', 'revert', 'revert-layer']);
 const FONT_KEYWORDS = new Set([
   'xx-small',
   'x-small',
@@ -264,7 +266,7 @@ function hidesSubtree(name: string, attributes: Record<string, string>, style: M
  * as readable. So does a size that a font element's size attribute or the message's style sheet may set.
  */
 function fontSizePx(value: string, parentPx: number): number {
-  if (value === 'inherit' || value === 'unset' || value === 'revert' || value === 'revert-layer') return parentPx;
+  if (INHERITED_SIZE.has(value)) return parentPx;
   if (value === 'smaller') return parentPx / 1.2;
   if (value === 'larger') return parentPx * 1.2;
   if (FONT_KEYWORDS.has(value) || value.includes('(')) return ROOT_FONT_PX;
@@ -285,7 +287,7 @@ function fontSizePx(value: string, parentPx: number): number {
 
 /** The size a `font` shorthand sets, as a font-size value. One that can't be picked out counts as readable. */
 function fontShorthandSize(font: string): string {
-  if (font === 'inherit' || font === 'unset' || font === 'revert' || font === 'revert-layer') return font;
+  if (INHERITED_SIZE.has(font)) return font;
   for (const token of font.split(/\s+/)) {
     const size = token.split('/')[0]!;
     // The size is the part before a line height, a number with a unit, or a size keyword.
@@ -303,9 +305,9 @@ interface InheritedStyle {
 const ROOT_STYLE: InheritedStyle = { fontPx: ROOT_FONT_PX, invisible: false };
 
 /**
- * Remove the parts of an HTML body that a mail client doesn't show: comments, the head, scripts, style
- * sheets, and elements hidden by the `hidden` attribute or an inline style. Hidden parts are cut out of
- * the source, so the rest of the markup is unchanged. Invisible characters go too.
+ * Remove the parts of an HTML body that a mail client doesn't show: comments, scripts, style sheets, and
+ * elements hidden by the `hidden` attribute or an inline style. Hidden parts are cut out of the source,
+ * so the rest of the markup is unchanged. Invisible characters go too.
  */
 export function removeHiddenHtml(html: string): string {
   const cuts: Array<[start: number, end: number]> = [];
@@ -357,15 +359,13 @@ export function removeHiddenHtml(html: string): string {
         const resized =
           parent.fontPx <= HIDDEN_FONT_PX &&
           (styleSheet.sizesText || (name === 'font' && 'size' in attributes) || (name === 'table' && quirks));
-        inherited.push({
-          fontPx: fontSize !== undefined ? fontSizePx(fontSize, parent.fontPx) : resized ? ROOT_FONT_PX : parent.fontPx,
-          invisible:
-            visibility === 'hidden' || visibility === 'collapse'
-              ? true
-              : visibility === 'visible'
-                ? false
-                : parent.invisible,
-        });
+        let fontPx = parent.fontPx;
+        if (fontSize !== undefined) fontPx = fontSizePx(fontSize, parent.fontPx);
+        else if (resized) fontPx = ROOT_FONT_PX;
+        let invisible = parent.invisible;
+        if (visibility === 'hidden' || visibility === 'collapse') invisible = true;
+        else if (visibility === 'visible') invisible = false;
+        inherited.push({ fontPx, invisible });
       },
       onclosetag(name, isImplied) {
         if (stopped) return;
