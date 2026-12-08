@@ -381,6 +381,26 @@ describe('A folder that cannot be opened', () => {
       }
     });
 
+    it('fails on the last page when the failure closes the connection and no folder opens', async () => {
+      const test = await mailbox(failure, { broken: FOLDERS, retire: true });
+      try {
+        const search = () => ({ signal: new AbortController().signal, softDeadlineAt: Date.now() + 30_000 });
+        let pageToken: string | undefined;
+        for (let pages = 1; pages < FOLDERS.length; pages++) {
+          const page = await test.provider.listMessages({ folder: 'all' }, { ...search(), pageToken });
+          expect(page.items).toEqual([]);
+          expect(page.incompleteReason).toBe('scan_limit');
+          pageToken = page.nextPageToken;
+        }
+        await expect(test.provider.listMessages({ folder: 'all' }, { ...search(), pageToken })).rejects.toMatchObject({
+          code: 'provider_unavailable',
+          failure: { provider: 'imap', phase: 'select', reason: 'invalid_response' },
+        });
+      } finally {
+        await test.close();
+      }
+    });
+
     it('is skipped by a thread search when the failure closes the connection', async () => {
       const test = await mailbox(failure, { retire: true });
       try {
