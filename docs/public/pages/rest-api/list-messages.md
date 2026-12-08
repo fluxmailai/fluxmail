@@ -1,12 +1,12 @@
 ---
 title: 'GET /api/v1/accounts/{accountId}/messages'
-description: 'List and filter messages in an email account.'
+description: 'List and filter messages in an email account. Invisible characters are removed from subjects, previews and sender names.'
 updated: '2026-07-15'
 ---
 
 <!-- This page is generated from the OpenAPI schema. Run pnpm docs:generate to update it. -->
 
-List and filter messages in an email account.
+List and filter messages in an email account. Invisible characters are removed from subjects, previews and sender names.
 
 ## Authentication
 

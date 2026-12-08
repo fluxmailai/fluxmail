@@ -174,10 +174,10 @@ If a reverse proxy terminates TLS and connects to Fluxmail from a non-loopback a
 
 | Endpoint | Description |
 | --- | --- |
-| [`GET /api/v1/accounts/{accountId}/messages`](/docs/rest-api/list-messages) | List and filter messages in an email account. |
-| [`GET /api/v1/accounts/{accountId}/messages/{messageId}`](/docs/rest-api/get-message) | Get one message by its provider ID. |
+| [`GET /api/v1/accounts/{accountId}/messages`](/docs/rest-api/list-messages) | List and filter messages in an email account. Invisible characters are removed from subjects, previews and sender names. |
+| [`GET /api/v1/accounts/{accountId}/messages/{messageId}`](/docs/rest-api/get-message) | Get one message by its provider ID. Hidden HTML and invisible characters are removed from the message unless includeHiddenContent is true. |
 | [`POST /api/v1/accounts/{accountId}/messages/actions`](/docs/rest-api/modify-messages) | Apply one mailbox action to a batch of messages. |
-| [`POST /api/v1/messages/search`](/docs/rest-api/search-messages) | Search up to 20 email accounts with one portable query. |
+| [`POST /api/v1/messages/search`](/docs/rest-api/search-messages) | Search up to 20 email accounts with one portable query. Invisible characters are removed from subjects, previews and sender names. |
 
 ### OAuth applications
 
@@ -230,7 +230,7 @@ If a reverse proxy terminates TLS and connects to Fluxmail from a non-loopback a
 
 | Endpoint | Description |
 | --- | --- |
-| [`GET /api/v1/accounts/{accountId}/threads/{threadId}`](/docs/rest-api/get-thread) | Get a complete email thread by its provider ID. |
+| [`GET /api/v1/accounts/{accountId}/threads/{threadId}`](/docs/rest-api/get-thread) | Get a complete email thread by its provider ID. Hidden HTML and invisible characters are removed from its messages unless includeHiddenContent is true. |
 <!-- END GENERATED:rest-api-endpoints -->
 
 ## Common behavior

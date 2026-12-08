@@ -1,3 +1,4 @@
+import { removeHiddenHtml } from './hiddenContent.js';
 import type { Message } from './types.js';
 
 export const SEARCH_CONTEXT_INPUT_LIMIT = 256 * 1024;
@@ -15,10 +16,9 @@ function decodeCodePoint(value: number, fallback: string): string {
   return Number.isInteger(value) && value >= 0 && value <= 0x10ffff ? String.fromCodePoint(value) : fallback;
 }
 
+/** The text a reader sees in an HTML body. Hidden HTML and invisible characters are left out. */
 export function htmlToReadableText(value: string): string {
-  return value
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+  return removeHiddenHtml(value)
     .replace(/<br\s*\/?\s*>/gi, '\n')
     .replace(BLOCK_END, '\n')
     .replace(/<[^>]+>/g, ' ')
@@ -107,6 +107,7 @@ export function extractSearchContext(
   const raw = body.text !== undefined ? body.text : body.html;
   if (raw === undefined) return { status: 'unavailable' };
   const bounded = boundBodyText(raw);
+  // An excerpt quotes what a reader can see, so a match in hidden HTML doesn't count.
   const selected = body.text !== undefined ? bounded.text : htmlToReadableText(bounded.text);
   const complete = (options.complete ?? true) && bounded.complete;
   let best: { line: string; index: number; length: number } | undefined;

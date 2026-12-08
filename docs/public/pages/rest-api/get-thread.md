@@ -1,12 +1,12 @@
 ---
 title: 'GET /api/v1/accounts/{accountId}/threads/{threadId}'
-description: 'Get a complete email thread by its provider ID.'
+description: 'Get a complete email thread by its provider ID. Hidden HTML and invisible characters are removed from its messages unless includeHiddenContent is true.'
 updated: '2026-07-15'
 ---
 
 <!-- This page is generated from the OpenAPI schema. Run pnpm docs:generate to update it. -->
 
-Get a complete email thread by its provider ID.
+Get a complete email thread by its provider ID. Hidden HTML and invisible characters are removed from its messages unless includeHiddenContent is true.
 
 ## Authentication
 
@@ -25,6 +25,7 @@ curl 'http://localhost:8977/api/v1/accounts/acct_123/threads/thread_123' \
 | --- | --- | --- | --- | --- |
 | `accountId` | path | Yes | `string` | Minimum length: 1. |
 | `threadId` | path | Yes | `string` | Minimum length: 1. |
+| `includeHiddenContent` | query | No | `true` or `false` | Return the mail as it was sent, with its hidden HTML and invisible characters. Use it to display a message. Leave it out when an AI agent reads the result. |
 
 ## Responses
 

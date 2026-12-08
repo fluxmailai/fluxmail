@@ -1,12 +1,12 @@
 ---
 title: 'GET /api/v1/accounts/{accountId}/messages/{messageId}'
-description: 'Get one message by its provider ID.'
+description: 'Get one message by its provider ID. Hidden HTML and invisible characters are removed from the message unless includeHiddenContent is true.'
 updated: '2026-07-15'
 ---
 
 <!-- This page is generated from the OpenAPI schema. Run pnpm docs:generate to update it. -->
 
-Get one message by its provider ID.
+Get one message by its provider ID. Hidden HTML and invisible characters are removed from the message unless includeHiddenContent is true.
 
 ## Authentication
 
@@ -26,6 +26,7 @@ curl 'http://localhost:8977/api/v1/accounts/acct_123/messages/msg_123' \
 | `accountId` | path | Yes | `string` | Minimum length: 1. |
 | `messageId` | path | Yes | `string` | Minimum length: 1. |
 | `includeHeaders` | query | No | `true` or `false` | Include Message-ID, References, In-Reply-To, and other threading headers. |
+| `includeHiddenContent` | query | No | `true` or `false` | Return the mail as it was sent, with its hidden HTML and invisible characters. Use it to display a message. Leave it out when an AI agent reads the result. |
 
 ## Responses
 

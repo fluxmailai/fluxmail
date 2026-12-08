@@ -1,12 +1,12 @@
 ---
 title: 'get_email_body'
-description: 'Read a bounded portion of one email body. Use nextOffset to continue.'
+description: 'Read a bounded portion of one email body. Use nextOffset to continue. Hidden HTML and invisible characters are removed.'
 updated: '2026-07-15'
 ---
 
 <!-- This page is generated from the MCP tool definitions. Run pnpm docs:generate to update it. -->
 
-Read a bounded portion of one email body. Use nextOffset to continue.
+Read a bounded portion of one email body. Use nextOffset to continue. Hidden HTML and invisible characters are removed.
 
 ## Permissions
 

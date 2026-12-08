@@ -1,12 +1,12 @@
 ---
 title: 'POST /api/v1/messages/search'
-description: 'Search up to 20 email accounts with one portable query.'
+description: 'Search up to 20 email accounts with one portable query. Invisible characters are removed from subjects, previews and sender names.'
 updated: '2026-07-15'
 ---
 
 <!-- This page is generated from the OpenAPI schema. Run pnpm docs:generate to update it. -->
 
-Search up to 20 email accounts with one portable query.
+Search up to 20 email accounts with one portable query. Invisible characters are removed from subjects, previews and sender names.
 
 ## Authentication
 

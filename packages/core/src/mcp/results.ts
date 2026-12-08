@@ -1,5 +1,6 @@
 import type { Message, ModifyAction, Thread } from '../types.js';
 import type { ModifyActionName } from './scopes.js';
+import { removeInvisibleCharacters, visibleBodyPart, withoutHiddenMetadata } from '../hiddenContent.js';
 
 /** The most body characters one MCP result returns, so one long email can't fill the model's context. */
 export const MAX_BODY_CHARS = 50_000;
@@ -9,19 +10,24 @@ export const DEFAULT_THREAD_PAGE_SIZE = 10;
 export type BodyFormat = 'text' | 'html' | 'both' | 'none';
 export type BodyTruncation = Record<string, { totalChars: number; nextOffset?: number }>;
 
-/** Keep the requested body parts, cut to a shared character budget, and say where each was cut. */
+/**
+ * Keep the requested body parts, cut to a shared character budget, and say where each was cut. The
+ * message comes back as an agent should read it, without hidden HTML or invisible characters, and
+ * offsets count characters of that cleaned body.
+ */
 export function selectBody(
-  message: Message,
+  source: Message,
   format: BodyFormat,
   budget: number = MAX_BODY_CHARS,
 ): Message & { bodyTruncation?: BodyTruncation } {
+  const message = withoutHiddenMetadata(source);
   if (!message.body || format === 'none') return { ...message, body: undefined };
   const body: { text?: string; html?: string } = {};
   const bodyTruncation: BodyTruncation = {};
   let remaining = budget;
   for (const key of ['text', 'html'] as const) {
     if (format !== 'both' && format !== key) continue;
-    const value = message.body[key];
+    const value = visibleBodyPart(message, key);
     if (value === undefined) continue;
     const selected = value.slice(0, remaining);
     body[key] = selected;
@@ -42,14 +48,14 @@ export interface BodyPage {
   nextOffset?: number;
 }
 
-/** One window of a message body, for reading a long body in parts. */
+/** One window of a message body as `selectBody` returns it, for reading a long body in parts. */
 export function bodyPage(
   message: Message,
   format: 'text' | 'html',
   offset = 0,
   maxChars: number = MAX_BODY_CHARS,
 ): BodyPage {
-  const value = message.body?.[format] ?? '';
+  const value = visibleBodyPart(message, format) ?? '';
   const text = value.slice(offset, offset + maxChars);
   return {
     format,
@@ -136,7 +142,7 @@ export function threadPage(
   const nextOffset = offset + messages.length;
   return {
     id: thread.id,
-    subject: thread.subject,
+    subject: removeInvisibleCharacters(thread.subject),
     messages,
     ...(nextOffset < thread.messages.length
       ? {

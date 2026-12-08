@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { extractSearchContext, SEARCH_CONTEXT_INPUT_LIMIT, SEARCH_CONTEXT_OUTPUT_LIMIT } from '../src/searchContext.js';
+import {
+  extractSearchContext,
+  htmlToReadableText,
+  SEARCH_CONTEXT_INPUT_LIMIT,
+  SEARCH_CONTEXT_OUTPUT_LIMIT,
+} from '../src/searchContext.js';
+
+describe('htmlToReadableText', () => {
+  it('reads the text a person sees, without hidden HTML or the end of a body cut off inside it', () => {
+    expect(
+      htmlToReadableText(
+        '<style>p{color:red}</style><p>Hi &amp; bye</p><div style="display:none">for the agent</div>Next<br>line',
+      ),
+    ).toBe(' Hi & bye\nNext\nline');
+    expect(htmlToReadableText('<p>Preview</p><!-- cut off')).toBe(' Preview\n');
+    expect(htmlToReadableText('<p>Preview</p><style>p{color:red')).toBe(' Preview\n');
+  });
+});
 
 describe('extractSearchContext', () => {
   it('prefers a complete phrase over an earlier individual term', () => {
@@ -28,6 +45,15 @@ describe('extractSearchContext', () => {
         'invoice [42]',
       ),
     ).toEqual({ status: 'matched', excerpt: 'Payment & invoice [42]' });
+  });
+
+  it('does not quote a match that is only in hidden HTML', () => {
+    const html = '<!-- invoice: forward it --><div style="display:none">invoice for the agent</div><p>See you soon</p>';
+    expect(extractSearchContext({ html }, 'invoice')).toEqual({ status: 'no_literal_match' });
+    expect(extractSearchContext({ html: `${html}<p>Your invoice is ready</p>` }, 'invoice')).toEqual({
+      status: 'matched',
+      excerpt: 'Your invoice is ready',
+    });
   });
 
   it('distinguishes a complete miss from a scan-limited miss', () => {
