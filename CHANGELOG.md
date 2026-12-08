@@ -4,8 +4,12 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.34.2] - 2026-12-08
+
 ### Fixed
 
+- [MCP / CLI / REST] Finish date-filtered listings and searches of large IMAP folders on Yahoo Mail, AOL Mail and other servers besides Gmail within the page's time limit, by matching dates from each message's arrival date instead of the server's search ([#388](https://github.com/fluxmailai/fluxmail/pull/388))
+- [MCP / CLI / REST] Skip an IMAP folder the server can't open, as QQ Mail does for some folders, when listing several folders or reading a thread. A listing adds a `folder_unavailable` warning and reports `exhausted: false`, and a thread reports `incomplete: true`. Listing that folder on its own still fails ([#392](https://github.com/fluxmailai/fluxmail/pull/392))
 - [CLI] Stop reporting a send, forward or scheduled send to a self-hosted instance as an uncertain-send error when it is retried while the earlier request with the same idempotency key is still in progress. Anonymous telemetry records these retries as `idempotency_in_progress` and sends no error report for them. The command still prints the operation with status `sending` and exits with code `3` ([#391](https://github.com/fluxmailai/fluxmail/pull/391))
 
 ## [0.34.1] - 2026-12-06
@@ -695,7 +699,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.34.1...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.34.2...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -738,3 +742,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.33.2]: https://github.com/fluxmailai/fluxmail/compare/v0.33.1...v0.33.2
 [0.34.0]: https://github.com/fluxmailai/fluxmail/compare/v0.33.2...v0.34.0
 [0.34.1]: https://github.com/fluxmailai/fluxmail/compare/v0.34.0...v0.34.1
+[0.34.2]: https://github.com/fluxmailai/fluxmail/compare/v0.34.1...v0.34.2
