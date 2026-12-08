@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [CLI] Stop reporting a send or forward as an uncertain-send error when it is retried while the earlier attempt with the same idempotency key is still going out. Anonymous telemetry records these retries as `idempotency_in_progress` and sends no error report for them. The command still prints the operation with status `sending` and exits with code `3`
+
 ## [0.34.1] - 2026-12-06
 
 ### Fixed

@@ -12,7 +12,7 @@ import {
 import type { Command } from 'commander';
 import { printOutput, type OutputFormat } from './cliOutput.js';
 import { apiErrorCode, localFailure, wasReplayedResponse, type ApiEnvelope } from './cliInstances.js';
-import { mailBackend, type MailBackend, type MailQuery } from './cliMailBackend.js';
+import { mailBackend, type DeliveryResult, type MailBackend, type MailQuery } from './cliMailBackend.js';
 import { previewBodyFormat, requestBodyFormat, type TelemetryProperties } from './telemetry.js';
 
 interface MailCommandOptions {
@@ -86,6 +86,17 @@ const MODIFY_ACTIONS: Record<string, string> = {
   removeLabels: 'removeLabels',
   'remove-labels': 'removeLabels',
 };
+
+/**
+ * Reports a send or forward that did not go out as an error. A retry that finds the earlier attempt with
+ * its key still going out learns no outcome, so it reports `idempotency_in_progress` rather than `uncertain`.
+ */
+function reportDeliveryOutcome(options: MailCommandOptions, response: ApiEnvelope<DeliveryResult>): void {
+  const { status, error } = response.data;
+  if (status === 'sending') options.reportPartialFailure('idempotency_in_progress');
+  else if (status === 'uncertain') options.reportPartialFailure('uncertain', localFailure(response));
+  else if (status === 'failed') options.reportPartialFailure(error?.code ?? 'internal', localFailure(response));
+}
 
 function collect(value: string, previous: string[]): string[] {
   return [...previous, value];
@@ -603,10 +614,7 @@ export function registerMailCommands(program: Command, options: MailCommandOptio
       const response = await mail.send(accountId, request, sendOptions.idempotencyKey);
       printOutput(response, options.selectedFormat());
       if (wasReplayedResponse(response)) options.recordProperties({ replayed: true });
-      if (response.data.status === 'uncertain' || response.data.status === 'sending')
-        options.reportPartialFailure('uncertain', localFailure(response));
-      else if (response.data.status === 'failed')
-        options.reportPartialFailure(response.data.error?.code ?? 'internal', localFailure(response));
+      reportDeliveryOutcome(options, response);
     })(),
   );
 
@@ -678,10 +686,7 @@ export function registerMailCommands(program: Command, options: MailCommandOptio
       const response = await mail.forward(accountId, messageId, request, forwardOptions.idempotencyKey);
       printOutput(response, options.selectedFormat());
       if (wasReplayedResponse(response)) options.recordProperties({ replayed: true });
-      if (response.data.status === 'uncertain' || response.data.status === 'sending')
-        options.reportPartialFailure('uncertain', localFailure(response));
-      else if (response.data.status === 'failed')
-        options.reportPartialFailure(response.data.error?.code ?? 'internal', localFailure(response));
+      reportDeliveryOutcome(options, response);
     })(),
   );
 

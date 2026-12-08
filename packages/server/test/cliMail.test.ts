@@ -476,6 +476,37 @@ describe('CLI email commands', () => {
     expect(JSON.stringify(capture.mock.calls)).not.toMatch(/private-replay-key|dop_private|draft_1/);
   });
 
+  it.each([
+    ['send', ['emails', 'send', '--draft', 'draft_1'], '/send', 'emails send'],
+    ['forward', ['emails', 'forward', 'msg_private', '--to', 'friend@example.com'], '/forward', 'emails forward'],
+  ])(
+    'reports a %s retry that finds the earlier attempt still going out as in progress',
+    async (_kind, args, path, operation) => {
+      setupRemote((request) =>
+        request.url.pathname.endsWith(path)
+          ? envelope({ operationId: 'dop_private', accountId: 'acct_1', kind: 'send', status: 'sending' })
+          : envelope({ ok: true }),
+      );
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const capture = vi.fn();
+
+      await run([...args, '--idempotency-key', 'private-retry-key'], {
+        capture,
+        shutdown: vi.fn().mockResolvedValue(undefined),
+      });
+
+      expect(process.exitCode).toBe(3);
+      expect(capture).toHaveBeenCalledWith(
+        'operation completed',
+        expect.objectContaining({ operation, outcome: 'error', error_code: 'idempotency_in_progress' }),
+      );
+      expect(JSON.stringify(capture.mock.calls)).not.toMatch(
+        /private-retry-key|dop_private|draft_1|msg_private|friend@/,
+      );
+    },
+  );
+
   it('creates a folder and records telemetry without its name', async () => {
     const { requests } = setupRemote((request) =>
       request.url.pathname.endsWith('/folders') && request.method === 'POST'
