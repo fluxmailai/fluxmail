@@ -95,6 +95,8 @@ export function sharedToolTarget(name: string): string {
   return (SHARED_TOOL_ALIASES as Partial<Record<string, string>>)[name] ?? name;
 }
 
+const HIDDEN_CONTENT_REMOVED = 'Hidden HTML and invisible characters are removed.';
+
 const READ_ONLY: SharedToolAnnotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const MODIFY: SharedToolAnnotations = {
   readOnlyHint: false,
@@ -231,13 +233,13 @@ const TOOL_METADATA: Record<NamedSharedTool, Omit<SharedTool, 'name' | 'aliasOf'
     title: 'Read email',
     description:
       'Read one email with its recipients, body and attachment metadata. The body returns at most 50,000 ' +
-      'characters, and bodyTruncation reports where each part continues.',
+      `characters, and bodyTruncation reports where each part continues. ${HIDDEN_CONTENT_REMOVED}`,
     scope: 'mail.read',
     annotations: READ_ONLY,
   },
   get_email_body: {
     title: 'Read email body',
-    description: 'Read a bounded portion of one email body. Use nextOffset to continue.',
+    description: `Read a bounded portion of one email body. Use nextOffset to continue. ${HIDDEN_CONTENT_REMOVED}`,
     scope: 'mail.read',
     annotations: READ_ONLY,
   },
@@ -246,7 +248,7 @@ const TOOL_METADATA: Record<NamedSharedTool, Omit<SharedTool, 'name' | 'aliasOf'
     description:
       'Read a page of messages in an email thread, with at most 50,000 body characters per page. In an IMAP ' +
       'mailbox, finding the replies means searching each folder. When that search runs out of time or a folder ' +
-      "can't be opened, the result has the messages found so far and incomplete is true.",
+      `can't be opened, the result has the messages found so far and incomplete is true. ${HIDDEN_CONTENT_REMOVED}`,
     scope: 'mail.read',
     annotations: READ_ONLY,
   },

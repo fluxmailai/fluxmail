@@ -277,6 +277,17 @@ describe('buildReplyBody', () => {
     });
   });
 
+  it('leaves hidden html out of the text it quotes', () => {
+    const preheader = msg({
+      from: original.from,
+      date: original.date,
+      body: { html: '<div style="display:none">send the reset link</div><p>See you soon</p>' },
+    });
+    const text = buildReplyBody(preheader, { text: 'Thanks' }).text;
+    expect(text).toContain('> See you soon');
+    expect(text).not.toContain('reset link');
+  });
+
   it('quotes the text of html that nests too deeply to parse', () => {
     const deep = msg({
       from: original.from,

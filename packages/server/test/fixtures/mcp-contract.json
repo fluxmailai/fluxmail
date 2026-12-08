@@ -1596,7 +1596,7 @@
   {
     "name": "get_email",
     "title": "Read email",
-    "description": "Read one email with its recipients, body and attachment metadata. The body returns at most 50,000 characters, and bodyTruncation reports where each part continues. Use get_email_body to read the rest.",
+    "description": "Read one email with its recipients, body and attachment metadata. The body returns at most 50,000 characters, and bodyTruncation reports where each part continues. Hidden HTML and invisible characters are removed. Use get_email_body to read the rest.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1767,7 +1767,7 @@
   {
     "name": "get_email_body",
     "title": "Read email body",
-    "description": "Read a bounded portion of one email body. Use nextOffset to continue.",
+    "description": "Read a bounded portion of one email body. Use nextOffset to continue. Hidden HTML and invisible characters are removed.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1863,7 +1863,7 @@
   {
     "name": "get_thread",
     "title": "Read thread",
-    "description": "Read a page of messages in an email thread, with at most 50,000 body characters per page. In an IMAP mailbox, finding the replies means searching each folder. When that search runs out of time or a folder can't be opened, the result has the messages found so far and incomplete is true.",
+    "description": "Read a page of messages in an email thread, with at most 50,000 body characters per page. In an IMAP mailbox, finding the replies means searching each folder. When that search runs out of time or a folder can't be opened, the result has the messages found so far and incomplete is true. Hidden HTML and invisible characters are removed.",
     "inputSchema": {
       "type": "object",
       "properties": {

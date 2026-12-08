@@ -17,7 +17,13 @@ import {
   type PortableEmailQuery,
   type SearchDiagnostic,
 } from '@fluxmail/core';
-import { MODIFY_ACTION_SCOPES, toModifyAction } from '@fluxmail/core/mcp';
+import {
+  MODIFY_ACTION_SCOPES,
+  threadWithoutHiddenContent,
+  toModifyAction,
+  withoutHiddenContent,
+  withoutHiddenMetadata,
+} from '@fluxmail/core/mcp';
 import type { ConfigurationService, FluxmailConfig } from '../config.js';
 import type { AccountRegistry } from '../accounts/registry.js';
 import { connectionFailureKind } from '../accounts/telemetry.js';
@@ -664,14 +670,24 @@ const messageQuerySchema = z
   })
   .strict();
 
+const includeHiddenContent = z
+  .enum(['true', 'false'])
+  .optional()
+  .describe(
+    'Return the mail as it was sent, with its hidden HTML and invisible characters. Use it to display a message. Leave it out when an AI agent reads the result.',
+  );
+
 const getMessageQuerySchema = z
   .object({
     includeHeaders: z
       .enum(['true', 'false'])
       .optional()
       .describe('Include Message-ID, References, In-Reply-To, and other threading headers.'),
+    includeHiddenContent,
   })
   .strict();
+
+const getThreadQuerySchema = z.object({ includeHiddenContent }).strict();
 
 const portableFolder = z.enum(['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash', 'all']);
 const BatchSearchRequestSchema = z
@@ -1928,7 +1944,8 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
     path: '/api/v1/accounts/{accountId}/messages',
     operationId: 'listMessages',
     summary: 'List messages',
-    description: 'List and filter messages in an email account.',
+    description:
+      'List and filter messages in an email account. Invisible characters are removed from subjects, previews and sender names.',
     request: { params: accountParams, query: messageQuerySchema },
     ...protectedRoute,
     responses: {
@@ -1942,7 +1959,7 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
       const { query, page, diagnostics } = toEmailQuery(c.req.valid('query'));
       const result = await c.get('restService').listMessages(accountId, query, page);
       return {
-        data: result.items,
+        data: result.items.map((item) => withoutHiddenMetadata(item)),
         meta: {
           ...(result.nextPageToken ? { nextPageToken: result.nextPageToken } : {}),
           exhausted: result.exhausted,
@@ -1962,7 +1979,8 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
     path: '/api/v1/messages/search',
     operationId: 'searchMessages',
     summary: 'Search multiple accounts',
-    description: 'Search up to 20 email accounts with one portable query.',
+    description:
+      'Search up to 20 email accounts with one portable query. Invisible characters are removed from subjects, previews and sender names.',
     request: {
       body: { content: { 'application/json': { schema: BatchSearchRequestSchema } }, required: true },
     },
@@ -2010,7 +2028,7 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
           const diagnostics = [...parsed.diagnostics, ...(group.page.diagnostics ?? [])];
           return {
             accountId: group.accountId,
-            data: group.page.items,
+            data: group.page.items.map((item) => withoutHiddenMetadata(item)),
             meta: {
               exhausted: group.page.exhausted,
               ...(group.page.nextPageToken ? { nextPageToken: group.page.nextPageToken } : {}),
@@ -2035,7 +2053,8 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
     path: '/api/v1/accounts/{accountId}/messages/{messageId}',
     operationId: 'getMessage',
     summary: 'Get a message',
-    description: 'Get one message by its provider ID.',
+    description:
+      'Get one message by its provider ID. Hidden HTML and invisible characters are removed from the message unless includeHiddenContent is true.',
     request: { params: messageParams, query: getMessageQuerySchema },
     ...protectedRoute,
     responses: {
@@ -2045,16 +2064,17 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
   });
   app.openapi(getMessageRoute, (c) => {
     const { accountId, messageId } = c.req.valid('param');
-    const { includeHeaders } = c.req.valid('query');
-    return runJson(c, deps, { operation: 'getMessage', capabilities: ['mail.read'] }, async () => ({
-      data: await c
+    const { includeHeaders, includeHiddenContent: asSent } = c.req.valid('query');
+    return runJson(c, deps, { operation: 'getMessage', capabilities: ['mail.read'] }, async () => {
+      const message = await c
         .get('restService')
         .getMessage(
           accountId,
           messageId,
           includeHeaders !== undefined ? { includeHeaders: includeHeaders === 'true' } : undefined,
-        ),
-    }));
+        );
+      return { data: asSent === 'true' ? message : withoutHiddenContent(message) };
+    });
   });
 
   const getThreadRoute = createRoute({
@@ -2062,8 +2082,9 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
     path: '/api/v1/accounts/{accountId}/threads/{threadId}',
     operationId: 'getThread',
     summary: 'Get a thread',
-    description: 'Get a complete email thread by its provider ID.',
-    request: { params: threadParams },
+    description:
+      'Get a complete email thread by its provider ID. Hidden HTML and invisible characters are removed from its messages unless includeHiddenContent is true.',
+    request: { params: threadParams, query: getThreadQuerySchema },
     ...protectedRoute,
     responses: {
       200: { content: { 'application/json': { schema: dataEnvelope(ThreadSchema) } }, description: 'Thread' },
@@ -2072,9 +2093,11 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
   });
   app.openapi(getThreadRoute, (c) => {
     const { accountId, threadId } = c.req.valid('param');
-    return runJson(c, deps, { operation: 'getThread', capabilities: ['mail.read'] }, async () => ({
-      data: await c.get('restService').getThread(accountId, threadId),
-    }));
+    const { includeHiddenContent: asSent } = c.req.valid('query');
+    return runJson(c, deps, { operation: 'getThread', capabilities: ['mail.read'] }, async () => {
+      const thread = await c.get('restService').getThread(accountId, threadId);
+      return { data: asSent === 'true' ? thread : threadWithoutHiddenContent(thread) };
+    });
   });
 
   const getDraftRoute = createRoute({
