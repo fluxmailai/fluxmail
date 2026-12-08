@@ -95,7 +95,7 @@ describe('telemetry', () => {
       properties: { operation: 'emails send', outcome: 'error', error_code: 'uncertain', replayed: true },
     });
   });
-  it.each(['permission_denied', 'invalid_request', 'not_found', 'rate_limited'])(
+  it.each(['permission_denied', 'invalid_request', 'not_found', 'rate_limited', 'idempotency_in_progress'])(
     'keeps expected %s failures out of error tracking',
     async (errorCode) => {
       const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
