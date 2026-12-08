@@ -88,8 +88,9 @@ const MODIFY_ACTIONS: Record<string, string> = {
 };
 
 /**
- * Reports a send or forward that did not go out as an error. A retry that finds the earlier attempt with
- * its key still going out learns no outcome, so it reports `idempotency_in_progress` rather than `uncertain`.
+ * Reports a send, forward or schedule request that did not succeed as an error. A retry that finds the earlier
+ * request with its key still marked as `sending` learns no outcome, so it reports `idempotency_in_progress`
+ * rather than `uncertain`. Once that request is stale, a retry reads it back as `uncertain`.
  */
 function reportDeliveryOutcome(options: MailCommandOptions, response: ApiEnvelope<DeliveryResult>): void {
   const { status, error } = response.data;
