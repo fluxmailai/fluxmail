@@ -1,0 +1,215 @@
+import { createServer, type Socket } from 'node:net';
+import { describe, expect, it } from 'vitest';
+import { ImapFlow } from 'imapflow';
+import { ImapProvider } from '../src/imapProvider.js';
+import type { ImapMessageLocation, ImapStateStore } from '../src/types.js';
+
+class MemoryStore implements ImapStateStore {
+  rows = new Map<string, ImapMessageLocation>([
+    [
+      'm1',
+      {
+        id: 'm1',
+        accountId: 'a1',
+        mailboxPath: 'INBOX',
+        uidValidity: '1',
+        uid: 1,
+        threadId: 't1',
+      },
+    ],
+  ]);
+  async findById(id: string) {
+    return this.rows.get(id);
+  }
+  async findByLocation(path: string, uidValidity: string, uid: number) {
+    return [...this.rows.values()].find(
+      (row) => row.mailboxPath === path && row.uidValidity === uidValidity && row.uid === uid,
+    );
+  }
+  async findByDraftId() {
+    return undefined;
+  }
+  async listByThreadId(id: string) {
+    return [...this.rows.values()].filter((row) => row.threadId === id);
+  }
+  async save(row: ImapMessageLocation) {
+    this.rows.set(row.id, row);
+  }
+  async remove(id: string) {
+    this.rows.delete(id);
+  }
+  async invalidateMailbox() {}
+}
+
+type Failure = 'invalid' | 'missing-validity';
+const FOLDERS = ['INBOX', 'Sent Messages', 'Broken', 'Archive'];
+const source =
+  'Message-ID: <root@example.test>\r\nSubject: Synthetic thread\r\nContent-Type: text/plain\r\n\r\nSynthetic body';
+
+/**
+ * Real ImapFlow connections against a synthetic server whose folders each hold one message, like a mailbox
+ * without an All Mail folder. SELECT of a folder in `broken` gets a reply that ImapFlow can't use.
+ */
+async function mailbox(failure: Failure, broken: string[] = ['Broken']) {
+  const sockets = new Set<Socket>();
+  const selected: string[] = [];
+  let connections = 0;
+  const server = createServer((socket) => {
+    connections++;
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    socket.setEncoding('utf8');
+    socket.write('* OK [CAPABILITY IMAP4rev1] ready\r\n');
+    let open: string | undefined;
+    let buffered = '';
+    socket.on('data', (chunk: string) => {
+      buffered += chunk;
+      let end: number;
+      while ((end = buffered.indexOf('\r\n')) >= 0) {
+        const line = buffered.slice(0, end);
+        buffered = buffered.slice(end + 2);
+        const [tag, ...words] = line.split(' ');
+        const command = words.join(' ').toUpperCase();
+        if (command === 'LIST "" ""') {
+          socket.write(`* LIST (\\Noselect) "/" ""\r\n${tag} OK done\r\n`);
+        } else if (command.startsWith('LIST')) {
+          const lines = FOLDERS.map((name) => `* LIST (\\HasNoChildren) "/" "${name}"\r\n`).join('');
+          socket.write(`${lines}${tag} OK done\r\n`);
+        } else if (command.startsWith('SELECT') || command.startsWith('EXAMINE')) {
+          const path = /"([^"]*)"|(\S+)$/.exec(words.slice(1).join(' '))!;
+          const name = path[1] ?? path[2]!;
+          selected.push(name);
+          if (!broken.includes(name)) {
+            open = name;
+            socket.write(
+              `* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`,
+            );
+          } else if (failure === 'invalid') {
+            open = undefined;
+            socket.write(`${tag} UNEXPECTED response\r\n`);
+          } else {
+            open = name;
+            socket.write(`* 1 EXISTS\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`);
+          }
+        } else if (command.includes('SEARCH')) {
+          socket.write(`* SEARCH 1\r\n${tag} OK done\r\n`);
+        } else if (command.includes('FETCH')) {
+          const subject = `Synthetic ${open ?? 'none'}`;
+          if (command.includes('BODY[]')) {
+            socket.write(`* 1 FETCH (UID 1 BODY[] {${Buffer.byteLength(source)}}\r\n${source})\r\n${tag} OK done\r\n`);
+          } else {
+            socket.write(
+              `* 1 FETCH (UID 1 FLAGS () INTERNALDATE "01-Dec-2026 10:00:00 +0000" ENVELOPE ("Tue, 1 Dec 2026 10:00:00 +0000" "${subject}" NIL NIL NIL NIL NIL NIL NIL "<root@example.test>"))\r\n${tag} OK done\r\n`,
+            );
+          }
+        } else {
+          socket.write(`${tag} OK done\r\n`);
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing synthetic IMAP port');
+  const provider = new ImapProvider({
+    accountId: 'a1',
+    email: 'demo@example.test',
+    credentials: {
+      imap: { host: '127.0.0.1', port: address.port, security: 'starttls', user: 'demo', password: 'synthetic' },
+      smtp: { host: '127.0.0.1', port: 1, security: 'starttls', user: 'demo', password: 'synthetic' },
+      saveSent: true,
+    },
+    store: new MemoryStore(),
+    imapFactory: (options) => new ImapFlow({ ...options, doSTARTTLS: false, disableAutoIdle: true, logger: false }),
+  });
+  return {
+    provider,
+    selected,
+    connections: () => connections,
+    async close() {
+      await provider.close();
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+const subjects = (items: Array<{ subject: string }>) => items.map(({ subject }) => subject).sort();
+
+describe('A folder that cannot be opened', () => {
+  describe.each(['invalid', 'missing-validity'] as const)('after a %s SELECT reply', (failure) => {
+    it.each([
+      ['without a folder', {}],
+      ['in all folders', { folder: 'all' }],
+    ])('is skipped when listing %s, with a warning', async (_name, query) => {
+      const test = await mailbox(failure);
+      try {
+        const page = await test.provider.listMessages(query);
+        expect(subjects(page.items)).toEqual(['Synthetic Archive', 'Synthetic INBOX', 'Synthetic Sent Messages']);
+        expect(page.exhausted).toBe(false);
+        expect(page.nextPageToken).toBeUndefined();
+        expect(page.diagnostics).toEqual([
+          {
+            code: 'folder_unavailable',
+            severity: 'warning',
+            message:
+              'Fluxmail couldn\'t open the folder "Broken", so this result leaves out its mail. The mail server\'s reply to opening it was incomplete or invalid.',
+          },
+        ]);
+      } finally {
+        await test.close();
+      }
+    });
+
+    it('is skipped on a caller-owned search connection', async () => {
+      const test = await mailbox(failure);
+      try {
+        const page = await test.provider.listMessages(
+          { folder: 'all' },
+          { signal: new AbortController().signal, softDeadlineAt: Date.now() + 30_000 },
+        );
+        expect(subjects(page.items)).toEqual(['Synthetic Archive', 'Synthetic INBOX', 'Synthetic Sent Messages']);
+        expect(page.diagnostics?.map(({ code }) => code)).toEqual(['folder_unavailable']);
+      } finally {
+        await test.close();
+      }
+    });
+
+    it('still fails a listing of that folder alone', async () => {
+      const test = await mailbox(failure);
+      try {
+        await expect(test.provider.listMessages({ folder: 'Broken' })).rejects.toMatchObject({
+          code: 'provider_unavailable',
+          failure: { provider: 'imap', phase: 'select', reason: 'invalid_response' },
+        });
+      } finally {
+        await test.close();
+      }
+    });
+
+    it('still fails a listing when no folder opens', async () => {
+      const test = await mailbox(failure, FOLDERS);
+      try {
+        await expect(test.provider.listMessages({ folder: 'all' })).rejects.toMatchObject({
+          code: 'provider_unavailable',
+          failure: { provider: 'imap', phase: 'select', reason: 'invalid_response' },
+        });
+      } finally {
+        await test.close();
+      }
+    });
+
+    it('is skipped by a thread search, which reports the thread incomplete', async () => {
+      const test = await mailbox(failure);
+      try {
+        const thread = await test.provider.getThread('t1');
+        expect(thread.messages.length).toBeGreaterThan(0);
+        expect(thread.incomplete).toBe(true);
+        expect(test.selected).toContain('Archive');
+      } finally {
+        await test.close();
+      }
+    });
+  });
+});

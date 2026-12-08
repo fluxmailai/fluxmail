@@ -86,6 +86,8 @@ Some filters require local checks after Fluxmail receives provider candidates. A
 
 An empty page confirms that there are no matches only when `exhausted` is `true`. Continue with `nextPageToken` when `incompleteReason` is `scan_limit` or `time_limit`. A provider can also return `provider_limit` when it cannot search beyond its own result cap.
 
+When an IMAP search covers several folders and the server's reply to opening one of them is invalid or incomplete, Fluxmail skips that folder. The page then has `exhausted: false` and a `folder_unavailable` warning that names the folder, and later pages don't include it. To check that folder, list it on its own. If the server's reply is still unusable, that request fails with `provider_unavailable`.
+
 Search work has a 15-second soft budget and a 30-second deadline. Fluxmail returns a continuation at a safe boundary when it can. If the provider stalls before Fluxmail has a continuation point, the request fails with `provider_unavailable` and `reason: "search_timeout"`.
 
 ## Message previews
