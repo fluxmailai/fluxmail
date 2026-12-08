@@ -57,8 +57,15 @@ async function mailbox(
     broken = ['Broken'],
     folders = FOLDERS,
     once = false,
+    retire = false,
     stored = [inbox],
-  }: { broken?: string[]; folders?: string[]; once?: boolean; stored?: ImapMessageLocation[] } = {},
+  }: {
+    broken?: string[];
+    folders?: string[];
+    once?: boolean;
+    stored?: ImapMessageLocation[];
+    retire?: boolean;
+  } = {},
 ) {
   const sockets = new Set<Socket>();
   const selected: string[] = [];
@@ -133,7 +140,10 @@ async function mailbox(
       saveSent: true,
     },
     store: new MemoryStore(stored),
-    imapFactory: (options) => new ImapFlow({ ...options, doSTARTTLS: false, disableAutoIdle: true, logger: false }),
+    imapFactory: (options) => {
+      const client = new ImapFlow({ ...options, doSTARTTLS: false, disableAutoIdle: true, logger: false });
+      return retire ? retiring(client) : client;
+    },
   });
   return {
     provider,
@@ -145,6 +155,30 @@ async function mailbox(
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+/**
+ * A connection that closes when a folder can't be selected or has no UIDVALIDITY, as a host that pools
+ * connections may do so it never lends one in an unknown state.
+ */
+function retiring(client: ImapFlow): ImapFlow {
+  return new Proxy(client, {
+    get(target, property) {
+      if (property === 'getMailboxLock')
+        return async (...args: Parameters<ImapFlow['getMailboxLock']>) => {
+          try {
+            const lock = await target.getMailboxLock(...args);
+            if (!target.mailbox || target.mailbox.uidValidity == null) target.close();
+            return lock;
+          } catch (error) {
+            target.close();
+            throw error;
+          }
+        };
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 const subjects = (items: Array<{ subject: string }>) => items.map(({ subject }) => subject).sort();
@@ -295,6 +329,38 @@ describe('A folder that cannot be opened', () => {
           code: 'provider_unavailable',
           failure: { provider: 'imap', phase: 'select', reason: 'invalid_response' },
         });
+      } finally {
+        await test.close();
+      }
+    });
+
+    it('ends the page when the failure closes the search connection, and goes on from the next folder', async () => {
+      const test = await mailbox(failure, { folders: ['INBOX', 'Alpha', 'Broken', 'Zeta'], retire: true });
+      try {
+        const search = () => ({ signal: new AbortController().signal, softDeadlineAt: Date.now() + 30_000 });
+        const first = await test.provider.listMessages({ folder: 'all' }, search());
+        expect(subjects(first.items)).toEqual(['Synthetic Alpha', 'Synthetic INBOX']);
+        expect(first.diagnostics?.map(({ code }) => code)).toEqual(['folder_unavailable']);
+        expect(first.exhausted).toBe(false);
+        const last = await test.provider.listMessages(
+          { folder: 'all' },
+          { ...search(), pageToken: first.nextPageToken },
+        );
+        expect(subjects(last.items)).toEqual(['Synthetic Zeta']);
+        expect(last.nextPageToken).toBeUndefined();
+        expect(last.exhausted).toBe(false);
+      } finally {
+        await test.close();
+      }
+    });
+
+    it('is skipped by a thread search when the failure closes the connection', async () => {
+      const test = await mailbox(failure, { retire: true });
+      try {
+        const thread = await test.provider.getThread('t1');
+        expect(thread.messages.length).toBeGreaterThan(0);
+        expect(thread.incomplete).toBe(true);
+        expect(test.selected).toContain('Archive');
       } finally {
         await test.close();
       }

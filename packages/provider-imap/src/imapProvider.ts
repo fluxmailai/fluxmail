@@ -209,8 +209,6 @@ interface Cursor {
   retry?: true;
   /** An earlier page left out a folder it couldn't open, so the search can't be exhausted. */
   skipped?: true;
-  /** Every folder before this one was left out, so a page that opens none of the rest fails. */
-  noneOpened?: true;
 }
 
 function parseHeaders(raw: Buffer | undefined, includeSelected = false): ParsedHeaders {
@@ -287,7 +285,6 @@ function decodeCursor(value: string | undefined, hash: string): Cursor {
       (parsed.span !== undefined && (!Number.isInteger(parsed.span) || parsed.span < 1)) ||
       (parsed.retry !== undefined && parsed.retry !== true) ||
       (parsed.skipped !== undefined && parsed.skipped !== true) ||
-      (parsed.noneOpened !== undefined && parsed.noneOpened !== true) ||
       (parsed.v === 3 && parsed.upperUid !== undefined && (!parsed.mailbox || !parsed.uidValidity))
     ) {
       throw new Error();
@@ -1828,6 +1825,7 @@ export class ImapProvider implements EmailProvider {
     const closes = this.closes;
     let foldersSkipped = 0;
     let skipped: EmailError | undefined;
+    let searchClosed = false;
     let incompleteReason: 'scan_limit' | 'time_limit' | undefined;
     const diagnostics: SearchDiagnostic[] = [];
     const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
@@ -2059,28 +2057,29 @@ export class ImapProvider implements EmailProvider {
           reselect,
         );
       } catch (error) {
-        // A folder the caller named, or one on a search connection the failure closed, fails the page.
-        // close() discarded this provider, so it must not open a connection for the next folder.
-        if (
-          paths.length === 1 ||
-          !unreadableFolder(error) ||
-          (searchClient && !searchClient.usable) ||
-          this.closes !== closes
-        )
-          throw error;
+        // A folder the caller named fails the page. close() discarded this provider, so it must not open a
+        // connection for the next folder.
+        if (paths.length === 1 || !unreadableFolder(error) || this.closes !== closes) throw error;
         skipped ??= error;
         foldersSkipped += 1;
         diagnostics.push(folderUnavailable(path));
+        // A search connection the failure closed ends the page, and the next page goes on from the next
+        // folder on a new connection.
+        if (searchClient && !searchClient.usable) {
+          searchClosed = true;
+          if (folderIndex + 1 < paths.length) nextCursor = { v: 3, hash, folder: folderIndex + 1 };
+          break searchFolders;
+        }
         continue;
       }
       foldersScanned += 1;
       if (nextCursor) break searchFolders;
     }
+    // A search whose first page opened none of its folders has nothing to show for them, even when it
+    // stopped at the folder limit or its deadline.
+    if (skipped && !foldersScanned && !page?.pageToken && !searchClosed) throw skipped;
     const anySkipped = foldersSkipped > 0 || cursor.skipped === true;
-    const noneOpened = !foldersScanned && (!page?.pageToken || cursor.noneOpened === true);
-    // A search that couldn't open any of its folders so far has nothing to show for them.
-    if (skipped && noneOpened) throw skipped;
-    if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true, ...(noneOpened ? { noneOpened } : {}) };
+    if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true };
 
     const out: MessageSearchPage = {
       items,
