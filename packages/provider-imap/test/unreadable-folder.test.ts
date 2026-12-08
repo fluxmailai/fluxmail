@@ -49,19 +49,21 @@ const inbox: ImapMessageLocation = {
 /**
  * Real ImapFlow connections against a synthetic server whose folders each hold one message, like a mailbox
  * without an All Mail folder. SELECT of a folder in `broken` gets a reply that ImapFlow can't use, every
- * time or, with `once`, only the first time.
+ * time or, with `once`, only the first time. A search finds the message only in `found`.
  */
 async function mailbox(
   failure: Failure,
   {
     broken = ['Broken'],
     folders = FOLDERS,
+    found = folders,
     once = false,
     retire = false,
     stored = [inbox],
   }: {
     broken?: string[];
     folders?: string[];
+    found?: string[];
     once?: boolean;
     stored?: ImapMessageLocation[];
     retire?: boolean;
@@ -112,7 +114,7 @@ async function mailbox(
             socket.write(`* 1 EXISTS\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`);
           }
         } else if (command.includes('SEARCH')) {
-          socket.write(`* SEARCH 1\r\n${tag} OK done\r\n`);
+          socket.write(`* SEARCH${open && found.includes(open) ? ' 1' : ''}\r\n${tag} OK done\r\n`);
         } else if (command.includes('FETCH')) {
           const subject = `Synthetic ${open ?? 'none'}`;
           if (command.includes('BODY[]')) {
@@ -276,11 +278,17 @@ describe('A folder that cannot be opened', () => {
       }
     });
 
-    it('fails a listing when none of the first ten folders opens', async () => {
+    it('fails a listing once it has tried every folder and none opened', async () => {
       const folders = Array.from({ length: 12 }, (_, index) => `Folder ${index}`);
       const test = await mailbox(failure, { folders, broken: folders });
       try {
-        await expect(test.provider.listMessages({ folder: 'all' })).rejects.toMatchObject({
+        const first = await test.provider.listMessages({ folder: 'all' });
+        expect(first.items).toEqual([]);
+        expect(first.incompleteReason).toBe('scan_limit');
+        expect(first.diagnostics).toHaveLength(10);
+        await expect(
+          test.provider.listMessages({ folder: 'all' }, { pageToken: first.nextPageToken }),
+        ).rejects.toMatchObject({
           code: 'provider_unavailable',
           failure: { provider: 'imap', phase: 'select', reason: 'invalid_response' },
         });
@@ -311,10 +319,16 @@ describe('A folder that cannot be opened', () => {
       }
     });
 
-    it('leaves a stored thread message in that folder out of the thread', async () => {
-      const test = await mailbox(failure, { stored: [inbox, { ...inbox, id: 'm2', mailboxPath: 'Broken' }] });
+    it.each([
+      ['a first page', {}],
+      ['a later page after an incomplete first page', { storedOnly: true, skipUnreadable: true }],
+    ])('leaves a stored thread message in that folder out of %s', async (_name, opts) => {
+      const test = await mailbox(failure, {
+        found: [],
+        stored: [inbox, { ...inbox, id: 'm2', mailboxPath: 'Broken' }],
+      });
       try {
-        const thread = await test.provider.getThread('t1', { storedOnly: true });
+        const thread = await test.provider.getThread('t1', opts);
         expect(thread.messages.map(({ id }) => id)).toEqual(['m1']);
         expect(thread.incomplete).toBe(true);
       } finally {
@@ -322,10 +336,22 @@ describe('A folder that cannot be opened', () => {
       }
     });
 
-    it('fails a thread whose only stored message is in that folder', async () => {
-      const test = await mailbox(failure, { stored: [{ ...inbox, mailboxPath: 'Broken' }] });
+    it('fails a later thread page whose first page was complete', async () => {
+      const test = await mailbox(failure, { stored: [inbox, { ...inbox, id: 'm2', mailboxPath: 'Broken' }] });
       try {
         await expect(test.provider.getThread('t1', { storedOnly: true })).rejects.toMatchObject({
+          code: 'provider_unavailable',
+          failure: { provider: 'imap', phase: 'select', reason: 'invalid_response' },
+        });
+      } finally {
+        await test.close();
+      }
+    });
+
+    it('fails a thread whose only stored message is in that folder', async () => {
+      const test = await mailbox(failure, { found: [], stored: [{ ...inbox, mailboxPath: 'Broken' }] });
+      try {
+        await expect(test.provider.getThread('t1')).rejects.toMatchObject({
           code: 'provider_unavailable',
           failure: { provider: 'imap', phase: 'select', reason: 'invalid_response' },
         });
@@ -342,6 +368,7 @@ describe('A folder that cannot be opened', () => {
         expect(subjects(first.items)).toEqual(['Synthetic Alpha', 'Synthetic INBOX']);
         expect(first.diagnostics?.map(({ code }) => code)).toEqual(['folder_unavailable']);
         expect(first.exhausted).toBe(false);
+        expect(first.incompleteReason).toBe('scan_limit');
         const last = await test.provider.listMessages(
           { folder: 'all' },
           { ...search(), pageToken: first.nextPageToken },

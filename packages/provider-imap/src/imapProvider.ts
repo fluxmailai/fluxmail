@@ -209,6 +209,8 @@ interface Cursor {
   retry?: true;
   /** An earlier page left out a folder it couldn't open, so the search can't be exhausted. */
   skipped?: true;
+  /** No folder opened on the pages before, so a search that opens none of the rest fails. */
+  noneOpened?: true;
 }
 
 function parseHeaders(raw: Buffer | undefined, includeSelected = false): ParsedHeaders {
@@ -285,6 +287,7 @@ function decodeCursor(value: string | undefined, hash: string): Cursor {
       (parsed.span !== undefined && (!Number.isInteger(parsed.span) || parsed.span < 1)) ||
       (parsed.retry !== undefined && parsed.retry !== true) ||
       (parsed.skipped !== undefined && parsed.skipped !== true) ||
+      (parsed.noneOpened !== undefined && parsed.noneOpened !== true) ||
       (parsed.v === 3 && parsed.upperUid !== undefined && (!parsed.mailbox || !parsed.uidValidity))
     ) {
       throw new Error();
@@ -1825,7 +1828,6 @@ export class ImapProvider implements EmailProvider {
     const closes = this.closes;
     let foldersSkipped = 0;
     let skipped: EmailError | undefined;
-    let searchClosed = false;
     let incompleteReason: 'scan_limit' | 'time_limit' | undefined;
     const diagnostics: SearchDiagnostic[] = [];
     const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
@@ -2066,8 +2068,10 @@ export class ImapProvider implements EmailProvider {
         // A search connection the failure closed ends the page, and the next page goes on from the next
         // folder on a new connection.
         if (searchClient && !searchClient.usable) {
-          searchClosed = true;
-          if (folderIndex + 1 < paths.length) nextCursor = { v: 3, hash, folder: folderIndex + 1 };
+          if (folderIndex + 1 < paths.length) {
+            nextCursor = { v: 3, hash, folder: folderIndex + 1 };
+            incompleteReason = 'scan_limit';
+          }
           break searchFolders;
         }
         continue;
@@ -2075,11 +2079,12 @@ export class ImapProvider implements EmailProvider {
       foldersScanned += 1;
       if (nextCursor) break searchFolders;
     }
-    // A search whose first page opened none of its folders has nothing to show for them, even when it
-    // stopped at the folder limit or its deadline.
-    if (skipped && !foldersScanned && !page?.pageToken && !searchClosed) throw skipped;
+    // A search that tried every folder and opened none of them has nothing to show for them. One that stopped at
+    // the folder limit or its deadline goes on from the next folder.
+    const noneOpened = !foldersScanned && (!page?.pageToken || cursor.noneOpened === true);
+    if (skipped && noneOpened && !nextCursor) throw skipped;
     const anySkipped = foldersSkipped > 0 || cursor.skipped === true;
-    if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true };
+    if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true, ...(noneOpened ? { noneOpened } : {}) };
 
     const out: MessageSearchPage = {
       items,
@@ -2372,9 +2377,15 @@ export class ImapProvider implements EmailProvider {
     // copy if Drafts was listed first, which removes that copy's stored ID.
     const removed = new Set<string>();
     const closes = this.closes;
-    // Folders that couldn't be opened, whose messages the thread leaves out, and the first one's error.
+    // Folders that couldn't be opened, whose messages the thread leaves out, and the first one's error. A later
+    // page fails instead unless the first page was incomplete, so its offsets count the same messages.
+    const skipUnreadable = !opts?.storedOnly || opts.skipUnreadable === true;
     const unreadablePaths = new Set<string>();
     let unreadable: EmailError | undefined;
+    const leaveOut = (path: string, error: EmailError) => {
+      unreadable ??= error;
+      unreadablePaths.add(path);
+    };
     // One at a time, as the mailbox lock would run them anyway.
     const fetchAll = async (locations: ImapMessageLocation[]) => {
       for (const location of locations) {
@@ -2383,9 +2394,8 @@ export class ImapProvider implements EmailProvider {
           const message = await this.fetchLocation(location, true, false, removed);
           byId.set(message.id, message);
         } catch (error) {
-          if (unreadableFolder(error) && this.closes === closes) {
-            unreadable ??= error;
-            unreadablePaths.add(location.mailboxPath);
+          if (skipUnreadable && unreadableFolder(error) && this.closes === closes) {
+            leaveOut(location.mailboxPath, error);
             continue;
           }
           // A message another mail app deleted is left out.
@@ -2400,7 +2410,7 @@ export class ImapProvider implements EmailProvider {
     let locations = await this.options.store.listByThreadId(id);
     let incomplete = false;
     if (!opts?.storedOnly) {
-      incomplete = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt, unreadablePaths);
+      incomplete = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt, unreadablePaths, leaveOut);
       locations = await this.options.store.listByThreadId(id);
     }
     await fetchAll(locations);
@@ -2420,8 +2430,10 @@ export class ImapProvider implements EmailProvider {
     id: string,
     stored: ImapMessageLocation[],
     deadlineAt: number | undefined,
-    /** Folders that couldn't be opened. The search leaves them out and adds any it can't open. */
-    unreadable: Set<string>,
+    /** Folders that couldn't be opened, which the search leaves out. */
+    unreadable: ReadonlySet<string>,
+    /** Called for a folder the search can't open. */
+    leaveOut: (path: string, error: EmailError) => void,
   ): Promise<boolean> {
     let locations = stored;
     const folders = await this.refreshFolders();
@@ -2491,7 +2503,7 @@ export class ImapProvider implements EmailProvider {
           });
         } catch (error) {
           if (!unreadableFolder(error) || this.closes !== closes) throw error;
-          unreadable.add(path);
+          leaveOut(path, error);
         }
         if (incomplete) break search;
       }

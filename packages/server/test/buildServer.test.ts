@@ -3305,8 +3305,8 @@ describe('plan quota gate', () => {
     });
 
     expect(getThread.mock.calls).toEqual([
-      [undefined, 't1', { storedOnly: false }],
-      [undefined, 't1', { storedOnly: true }],
+      [undefined, 't1', { storedOnly: false, skipUnreadable: false }],
+      [undefined, 't1', { storedOnly: true, skipUnreadable: true }],
     ]);
     expect(second.structuredContent).toMatchObject({ data: { messages: [{ id: 'm3' }], incomplete: true } });
   });
