@@ -51,7 +51,7 @@ Fluxmail runs the server, and your mail stays with your email provider.
 
 You can uncheck any permission when you approve. To request read-only access, use `https://cloud.fluxmail.ai/mcp?scopes=mail.read`. See [agent connections and permissions](https://fluxmail.ai/docs/cloud/permissions) for the default permissions and every scope.
 
-To use Cloud from the CLI, install it with `npm install -g fluxmail` (Node.js 22.22 or later) and run `fluxmail login --cloud`. Scheduled sending isn't available from the CLI on Cloud. See [authentication and instances](https://fluxmail.ai/docs/authentication-and-instances).
+To use Cloud from the CLI, install it with `npm install -g fluxmail` (Node.js 22.22 or later) and run `fluxmail login --cloud`. See [authentication and instances](https://fluxmail.ai/docs/authentication-and-instances).
 
 [Connect an agent over MCP](https://fluxmail.ai/docs/cloud/mcp) has steps for ChatGPT, Claude, Claude Code, Codex, Cursor, and other clients. Cloud documentation:
 
