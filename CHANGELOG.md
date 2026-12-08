@@ -6,7 +6,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ### Fixed
 
-- [CLI] Stop reporting a send, forward or scheduled send to a self-hosted instance as an uncertain-send error when it is retried while the earlier request with the same idempotency key is still in progress. Anonymous telemetry records these retries as `idempotency_in_progress` and sends no error report for them. The command still prints the operation with status `sending` and exits with code `3`
+- [CLI] Stop reporting a send, forward or scheduled send to a self-hosted instance as an uncertain-send error when it is retried while the earlier request with the same idempotency key is still in progress. Anonymous telemetry records these retries as `idempotency_in_progress` and sends no error report for them. The command still prints the operation with status `sending` and exits with code `3` ([#391](https://github.com/fluxmailai/fluxmail/pull/391))
 
 ## [0.34.1] - 2026-12-06
 
