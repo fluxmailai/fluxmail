@@ -821,13 +821,20 @@ export class EmailService {
   /**
    * MCP clients commonly give up on a call after 60 seconds, so the search for a thread's messages in other
    * folders stops after a time budget and returns the messages it found. storedOnly loads only those, for a later
-   * page of the same thread.
+   * page of the same thread, and skipUnreadable leaves out a folder that can't be opened when the first page was
+   * incomplete.
    */
-  getThread(accountId: string | undefined, threadId: string, options: { storedOnly?: boolean } = {}): Promise<Thread> {
+  getThread(
+    accountId: string | undefined,
+    threadId: string,
+    options: { storedOnly?: boolean; skipUnreadable?: boolean } = {},
+  ): Promise<Thread> {
     return this.withProvider(accountId, (p) =>
       p.getThread(
         threadId,
-        options.storedOnly ? { storedOnly: true } : { searchDeadlineAt: Date.now() + THREAD_SEARCH_BUDGET_MS },
+        options.storedOnly
+          ? { storedOnly: true, ...(options.skipUnreadable ? { skipUnreadable: true } : {}) }
+          : { searchDeadlineAt: Date.now() + THREAD_SEARCH_BUDGET_MS },
       ),
     );
   }

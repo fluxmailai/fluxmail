@@ -256,7 +256,9 @@ const ThreadSchema = z
     incomplete: z
       .literal(true)
       .optional()
-      .describe('The search for the thread stopped at its time limit, so some messages may be missing.'),
+      .describe(
+        "The search for the thread stopped at its time limit or couldn't open a folder, so some messages may be missing.",
+      ),
   })
   .strict()
   .openapi('Thread');

@@ -364,7 +364,7 @@ curl 'http://localhost:8977/api/v1/accounts/acct_123/threads/thread_123' \
           "enum": [
             true
           ],
-          "description": "The search for the thread stopped at its time limit, so some messages may be missing."
+          "description": "The search for the thread stopped at its time limit or couldn't open a folder, so some messages may be missing."
         }
       },
       "required": [

@@ -1396,11 +1396,14 @@ export function buildMcpServer(service: EmailService, options: BuildMcpServerOpt
       }) => {
         const offset = threadPageOffset(args.threadId, args.pageToken, args.order);
         if (offset === undefined) throw new ClientInputError('invalid_request', 'Invalid thread page token.');
-        // A later page reads the messages the first page found, so its offset counts the same messages.
+        // A later page reads the messages the first page found, so its offset counts the same messages. It leaves out
+        // a folder that can't be opened only when the first page was incomplete and so may have left it out too.
+        const firstIncomplete = threadPageTokenIncomplete(args.pageToken);
         const thread = await service.getThread(args.accountId, args.threadId, {
           storedOnly: args.pageToken !== undefined,
+          skipUnreadable: firstIncomplete,
         });
-        if (threadPageTokenIncomplete(args.pageToken)) thread.incomplete = true;
+        if (firstIncomplete) thread.incomplete = true;
         return threadPage(thread, {
           threadId: args.threadId,
           offset,

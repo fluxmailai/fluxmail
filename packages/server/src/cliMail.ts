@@ -300,6 +300,8 @@ async function mailListing(
   const warnings: string[] = [];
   let pageToken = query.pageToken;
   const seenTokens = new Set<string>();
+  // Each page's diagnostics, such as a folder an IMAP page left out, without repeats of the query's own.
+  const diagnostics = new Map<string, unknown>();
   let meta: Record<string, unknown> = { exhausted: false };
   for (;;) {
     if (pageToken) {
@@ -316,6 +318,8 @@ async function mailListing(
     data.push(...page.data.slice(0, maximum - data.length));
     warnings.push(...(page.warnings ?? []));
     meta = page.meta ?? {};
+    if (Array.isArray(meta.diagnostics))
+      for (const item of meta.diagnostics) diagnostics.set(JSON.stringify(item), item);
     const next = typeof meta.nextPageToken === 'string' ? meta.nextPageToken : undefined;
     if (!next || data.length >= maximum) {
       if (data.length >= maximum && next) meta = { ...meta, exhausted: false, nextPageToken: next };
@@ -323,6 +327,7 @@ async function mailListing(
     }
     pageToken = next;
   }
+  if (diagnostics.size) meta = { ...meta, diagnostics: [...diagnostics.values()] };
   return { data, meta, ...(warnings.length ? { warnings } : {}) };
 }
 

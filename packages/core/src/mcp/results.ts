@@ -94,8 +94,8 @@ export function threadPageOffset(
 }
 
 /**
- * Whether the thread page token came from a thread whose search stopped at its time limit. A later page reads
- * only the messages that search found, so it is incomplete too.
+ * Whether the thread page token came from a thread whose search stopped at its time limit or couldn't open a
+ * folder. A later page reads only the messages that search found, so it is incomplete too.
  */
 export function threadPageTokenIncomplete(pageToken: string | undefined): boolean {
   if (!pageToken) return false;

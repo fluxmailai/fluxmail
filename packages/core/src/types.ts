@@ -158,7 +158,7 @@ export interface Thread {
   id: string;
   subject: string;
   messages: Message[];
-  /** The search for the thread's messages stopped at its time limit, so some may be missing. */
+  /** The search for the thread's messages stopped at its time limit or couldn't open a folder, so some may be missing. */
   incomplete?: true;
 }
 
@@ -173,6 +173,12 @@ export interface ThreadOpts {
    * thread uses it, so its offsets count the same messages as the first page.
    */
   storedOnly?: boolean;
+  /**
+   * With storedOnly, leave out messages in a folder the server can't open instead of failing. A later page sets
+   * it when the first page was incomplete, which may have left out the same folder. Other loads always leave it
+   * out.
+   */
+  skipUnreadable?: boolean;
 }
 
 export interface AttachmentInput {
