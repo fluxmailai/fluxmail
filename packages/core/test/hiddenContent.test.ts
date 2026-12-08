@@ -182,6 +182,9 @@ describe('removeHiddenHtml', () => {
 
   it('cleans a large crafted body without slowing down', () => {
     expect(removeHiddenHtml('<style>'.repeat(200_000))).toBe('');
+    expect(
+      removeHiddenHtml(`<style>${'font:'.repeat(200_000)}</style><style>${'font:! '.repeat(200_000)}</style>`),
+    ).toBe('');
     expect(removeHiddenHtml(`${'&'.repeat(100_000)}${'#8203;'.repeat(100_000)}`)).not.toMatch(/&#8203;/);
     expect(removeHiddenHtml('<p hidden><table>'.repeat(20_000))).toBe('');
   });
@@ -241,6 +244,39 @@ describe('removeHiddenHtml', () => {
       expect(removeHiddenHtml(html)).toBe(html);
     }
     expect(removeHiddenHtml('a<span style="display:inline-block;width:0;overflow:hidden">hidden</span>b')).toBe('ab');
+  });
+
+  it('applies a font shorthand and a font size in the order they are written', () => {
+    const later = '<div style="font-size:0;font:16px Arial">Invoice total</div>';
+    expect(removeHiddenHtml(later)).toBe(later);
+    expect(removeHiddenHtml('<div style="font:16px Arial;font-size:0">gone</div>')).toBe(
+      '<div style="font:16px Arial;font-size:0"></div>',
+    );
+    expect(removeHiddenHtml('<div style="font-size:0!important;font:16px Arial">gone</div>')).toBe(
+      '<div style="font-size:0!important;font:16px Arial"></div>',
+    );
+    const important = '<div style="font:16px Arial!important;font-size:0">Invoice total</div>';
+    expect(removeHiddenHtml(important)).toBe(important);
+  });
+
+  it('keeps text whose inline size a style sheet can override', () => {
+    const sized =
+      '<style>.copy{font-size:16px!important}</style><div class="copy" style="font-size:0">Payment instructions</div>';
+    expect(removeHiddenHtml(sized)).toBe('<div class="copy" style="font-size:0">Payment instructions</div>');
+    const shorthand = '<style>#a { font: 16px Arial ! important }</style><p id="a" style="font-size:1px">Read me</p>';
+    expect(removeHiddenHtml(shorthand)).toBe('<p id="a" style="font-size:1px">Read me</p>');
+    // A rule without !important loses to the inline size, and so does one the element can't be named by.
+    expect(
+      removeHiddenHtml('<style>.copy{font-size:16px}</style><div class="copy" style="font-size:0">gone</div>'),
+    ).toBe('<div class="copy" style="font-size:0"></div>');
+    expect(removeHiddenHtml('<style>.copy{font-size:16px!important}</style><div style="font-size:0">gone</div>')).toBe(
+      '<div style="font-size:0"></div>',
+    );
+    expect(
+      removeHiddenHtml(
+        '<style>.copy{font-size:16px;color:red!important}</style><p class="copy" style="font-size:0">gone</p>',
+      ),
+    ).toBe('<p class="copy" style="font-size:0"></p>');
   });
 
   it('reads the size a font shorthand sets', () => {

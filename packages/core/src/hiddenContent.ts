@@ -111,12 +111,32 @@ const BOX_DISPLAYS = new Set([
 // one from slowing every read and loses no text.
 const MAX_DEPTH = 512;
 
-/**
- * What the message's style sheets may do to any element: set a font size, or show an element that an
- * inline style hides, as a layout does for the blocks it shows only on a phone.
- */
-function styleSheetEffects(html: string): { sizesText: boolean; revealsElements: boolean } {
-  const effects = { sizesText: false, revealsElements: false };
+interface StyleSheetEffects {
+  /** A rule sets a font size, which an element with no size of its own may take. */
+  sizesText: boolean;
+  /** A rule sets a font size with !important, which beats an element's inline size. */
+  overridesInlineSize: boolean;
+  /** A rule shows an element that an inline style hides, as a layout does for its phone-only blocks. */
+  revealsElements: boolean;
+}
+
+/** Whether a style sheet has a font or font-size declaration marked !important. */
+function hasImportantFontSize(sheet: string): boolean {
+  const property = /\bfont(?:-size)?\s*:/gi;
+  const declarationEnd = /[;{}]/g;
+  // Each search starts where the last declaration ended, so a crafted sheet is read once.
+  for (let match = property.exec(sheet); match; match = property.exec(sheet)) {
+    declarationEnd.lastIndex = property.lastIndex;
+    const end = declarationEnd.exec(sheet)?.index ?? sheet.length;
+    if (/!\s*important$/i.test(sheet.slice(property.lastIndex, end).trimEnd())) return true;
+    property.lastIndex = end;
+  }
+  return false;
+}
+
+/** What the message's style sheets may do to any element. */
+function styleSheetEffects(html: string): StyleSheetEffects {
+  const effects: StyleSheetEffects = { sizesText: false, overridesInlineSize: false, revealsElements: false };
   const open = /<style\b/gi;
   const close = /<\/style/gi;
   for (let match = open.exec(html); match; match = open.exec(html)) {
@@ -124,6 +144,7 @@ function styleSheetEffects(html: string): { sizesText: boolean; revealsElements:
     const end = close.exec(html)?.index ?? html.length;
     const sheet = html.slice(match.index, end);
     effects.sizesText ||= /\bfont(?:-size)?\s*:/i.test(sheet);
+    effects.overridesInlineSize ||= hasImportantFontSize(sheet);
     effects.revealsElements ||= /\bdisplay\s*:\s*(?!none\b)[a-z-]+\s*!\s*important/i.test(sheet);
     open.lastIndex = end;
   }
@@ -192,9 +213,15 @@ function splitDeclarations(style: string): string[] {
   return parts;
 }
 
-/** The declarations of a style attribute by property, with the cascade's rule that !important wins. */
+/**
+ * The declarations of a style attribute by property, with the cascade's rule that !important wins. A
+ * `font` shorthand also sets `font-size`, so the two follow that rule and the order they are written in.
+ */
 function styleDeclarations(style: string): Map<string, string> {
   const declared = new Map<string, { value: string; important: boolean }>();
+  const declare = (property: string, value: string, important: boolean) => {
+    if (important || !declared.get(property)?.important) declared.set(property, { value, important });
+  };
   for (const part of splitDeclarations(style.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' '))) {
     const colon = part.indexOf(':');
     if (colon < 0) continue;
@@ -204,7 +231,8 @@ function styleDeclarations(style: string): Map<string, string> {
     const important = /!\s*important$/i.test(written);
     const value = cssUnescape(important ? written.replace(/!\s*important$/i, '').trimEnd() : written).toLowerCase();
     if (!property || !value) continue;
-    if (important || !declared.get(property)?.important) declared.set(property, { value, important });
+    declare(property, value, important);
+    if (property === 'font') declare('font-size', fontShorthandSize(value), important);
   }
   return new Map([...declared].map(([property, { value }]) => [property, value]));
 }
@@ -339,7 +367,8 @@ export function removeHiddenHtml(html: string): string {
         }
         const style = attributes.style ? styleDeclarations(attributes.style) : new Map<string, string>();
         // A style sheet may show an element it can name, so an inline style alone doesn't hide that one.
-        const revealable = styleSheet.revealsElements && ('class' in attributes || 'id' in attributes);
+        const named = 'class' in attributes || 'id' in attributes;
+        const revealable = styleSheet.revealsElements && named;
         if (
           UNRENDERED_TAGS.has(name) ||
           (!revealable && hidesSubtree(name, attributes, style)) ||
@@ -350,8 +379,7 @@ export function removeHiddenHtml(html: string): string {
           return;
         }
         const parent = inherited.at(-1) ?? ROOT_STYLE;
-        const font = style.get('font');
-        const fontSize = style.get('font-size') ?? (font !== undefined ? fontShorthandSize(font) : undefined);
+        const fontSize = style.get('font-size');
         const visibility = style.get('visibility');
         // Without a size of its own, an element under a wrapper with no size may still get one: from a
         // font element's size attribute, from a style sheet rule, or because it is a table in a message
@@ -362,6 +390,8 @@ export function removeHiddenHtml(html: string): string {
         let fontPx = parent.fontPx;
         if (fontSize !== undefined) fontPx = fontSizePx(fontSize, parent.fontPx);
         else if (resized) fontPx = ROOT_FONT_PX;
+        // A style sheet's !important size beats an inline one, so a named element may be readable.
+        if (fontPx <= HIDDEN_FONT_PX && named && styleSheet.overridesInlineSize) fontPx = ROOT_FONT_PX;
         let invisible = parent.invisible;
         if (visibility === 'hidden' || visibility === 'collapse') invisible = true;
         else if (visibility === 'visible') invisible = false;
