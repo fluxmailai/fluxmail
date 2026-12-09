@@ -18,6 +18,7 @@ import type {
   ToolCallback,
 } from '@modelcontextprotocol/server';
 import {
+  ADDRESS_FORMAT_HINT,
   attachmentItemError,
   isEmailError,
   type AttachmentInput,
@@ -317,7 +318,9 @@ const attachmentIdParam = idParam.describe('Opaque attachment ID returned by mes
 const addressList = z
   .array(z.string().min(1).max(MAX_ADDRESS_CHARS))
   .max(MAX_RECIPIENTS)
-  .describe('Recipients, each "Name <a@x.com>" or "a@x.com"');
+  .describe(
+    'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+  );
 const searchString = z.string().max(MAX_SEARCH_CHARS);
 
 const queryShape = {
@@ -415,7 +418,9 @@ function parseAddresses(raw: string[] | undefined): EmailAddress[] | undefined {
   if (!raw) return undefined;
   const parsed = raw.map((r) => {
     const addr = parseSingleAddress(r);
-    if (!addr) throw new ClientInputError('invalid_request', `Could not parse email address: "${r}"`);
+    if (!addr) {
+      throw new ClientInputError('invalid_request', `Could not parse email address: "${r}". ${ADDRESS_FORMAT_HINT}`);
+    }
     return addr;
   });
   return parsed;

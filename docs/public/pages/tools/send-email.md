@@ -20,9 +20,9 @@ Required capabilities: `mail.send`.
 | `draftId` | No | `string` or `null` | Send this existing draft Minimum length: 1. Maximum length: 512. |
 | `accountId` | No | `string` or `null` | Account to operate on. Optional when exactly one account is connected. Minimum length: 1. Maximum length: 512. |
 | `from` | No | `string` or `null` | Connected address or an available send-as address Format: `email`. |
-| `to` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com" |
-| `cc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com" |
-| `bcc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com" |
+| `to` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\"Smith, Ann\" <a@x.com>" |
+| `cc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\"Smith, Ann\" <a@x.com>" |
+| `bcc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\"Smith, Ann\" <a@x.com>" |
 | `subject` | No | `string` or `null` | Defaults to "Re: ..." when replying Maximum length: 998. |
 | `bodyText` | No | `string` or `null` | Plain-text body. Line breaks appear in the sent email. Keep each prose paragraph on one continuous line and separate paragraphs with blank lines. |
 | `bodyHtml` | No | `string` or `null` | HTML body |
@@ -85,7 +85,7 @@ Required capabilities: `mail.send`.
       ]
     },
     "to": {
-      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\"",
+      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name with a comma, semicolon or @ in double quotes, as in \"\\\"Smith, Ann\\\" <a@x.com>\"",
       "anyOf": [
         {
           "maxItems": 100,
@@ -95,7 +95,7 @@ Required capabilities: `mail.send`.
             "minLength": 1,
             "maxLength": 512
           },
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name with a comma, semicolon or @ in double quotes, as in \"\\\"Smith, Ann\\\" <a@x.com>\""
         },
         {
           "type": "null"
@@ -103,7 +103,7 @@ Required capabilities: `mail.send`.
       ]
     },
     "cc": {
-      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\"",
+      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name with a comma, semicolon or @ in double quotes, as in \"\\\"Smith, Ann\\\" <a@x.com>\"",
       "anyOf": [
         {
           "maxItems": 100,
@@ -113,7 +113,7 @@ Required capabilities: `mail.send`.
             "minLength": 1,
             "maxLength": 512
           },
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name with a comma, semicolon or @ in double quotes, as in \"\\\"Smith, Ann\\\" <a@x.com>\""
         },
         {
           "type": "null"
@@ -121,7 +121,7 @@ Required capabilities: `mail.send`.
       ]
     },
     "bcc": {
-      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\"",
+      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name with a comma, semicolon or @ in double quotes, as in \"\\\"Smith, Ann\\\" <a@x.com>\"",
       "anyOf": [
         {
           "maxItems": 100,
@@ -131,7 +131,7 @@ Required capabilities: `mail.send`.
             "minLength": 1,
             "maxLength": 512
           },
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name with a comma, semicolon or @ in double quotes, as in \"\\\"Smith, Ann\\\" <a@x.com>\""
         },
         {
           "type": "null"
