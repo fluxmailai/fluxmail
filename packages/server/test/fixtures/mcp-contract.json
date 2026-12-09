@@ -2272,13 +2272,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "cc": {
           "anyOf": [
@@ -2290,13 +2290,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "bcc": {
           "anyOf": [
@@ -2308,13 +2308,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "subject": {
           "anyOf": [
@@ -2598,13 +2598,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "cc": {
           "anyOf": [
@@ -2616,13 +2616,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "bcc": {
           "anyOf": [
@@ -2634,13 +2634,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "subject": {
           "anyOf": [
@@ -2989,13 +2989,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "cc": {
           "anyOf": [
@@ -3007,13 +3007,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "bcc": {
           "anyOf": [
@@ -3025,13 +3025,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "subject": {
           "anyOf": [
@@ -3325,13 +3325,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "cc": {
           "anyOf": [
@@ -3343,13 +3343,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "bcc": {
           "anyOf": [
@@ -3361,13 +3361,13 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "subject": {
           "anyOf": [
@@ -3832,7 +3832,7 @@
           },
           "minItems": 1,
           "maxItems": 100,
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "cc": {
           "anyOf": [
@@ -3844,16 +3844,16 @@
                 "maxLength": 512
               },
               "maxItems": 100,
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"
             }
           ],
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         "bcc": {
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it",
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\"",
           "anyOf": [
             {
               "maxItems": 100,
@@ -3863,7 +3863,7 @@
                 "minLength": 1,
                 "maxLength": 512
               },
-              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+              "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
             },
             {
               "type": "null"

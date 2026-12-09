@@ -20,9 +20,9 @@ Required capabilities: `mail.read` + `mail.send`.
 | `accountId` | No | `string` or `null` | Account to operate on. Optional when exactly one account is connected. Minimum length: 1. Maximum length: 512. |
 | `messageId` | Yes | `string` | Minimum length: 1. Maximum length: 512. |
 | `from` | No | `string` or `null` | Connected address or an available send-as address Format: `email`. |
-| `to` | Yes | array of `string` | Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it |
-| `cc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it |
-| `bcc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it |
+| `to` | Yes | array of `string` | Recipients, each "Name <a@x.com>" or "a@x.com" |
+| `cc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com" |
+| `bcc` | No | array of `string` or `null` | Recipients, each "Name <a@x.com>" or "a@x.com" |
 | `comment` | No | `string` or `null` | Comment above the forwarded message. Keep prose paragraphs on one continuous line and separate paragraphs with blank lines. |
 | `includeAttachments` | No | `boolean` or `null` | Default true |
 | `sendAt` | No | `string` or `null` | Schedule delivery instead of sending now: ISO 8601 with timezone offset or Z (e.g. 2026-07-11T09:00:00-07:00), at most a year ahead. Fluxmail saves the message as a draft in the mailbox and sends that draft at the scheduled time. Returns a scheduleId for list/cancel. Format: `date-time`. |
@@ -78,10 +78,10 @@ Required capabilities: `mail.read` + `mail.send`.
         "minLength": 1,
         "maxLength": 512
       },
-      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
     },
     "cc": {
-      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it",
+      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\"",
       "anyOf": [
         {
           "maxItems": 100,
@@ -91,7 +91,7 @@ Required capabilities: `mail.read` + `mail.send`.
             "minLength": 1,
             "maxLength": 512
           },
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         {
           "type": "null"
@@ -99,7 +99,7 @@ Required capabilities: `mail.read` + `mail.send`.
       ]
     },
     "bcc": {
-      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it",
+      "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\"",
       "anyOf": [
         {
           "maxItems": 100,
@@ -109,7 +109,7 @@ Required capabilities: `mail.read` + `mail.send`.
             "minLength": 1,
             "maxLength": 512
           },
-          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it"
+          "description": "Recipients, each \"Name <a@x.com>\" or \"a@x.com\""
         },
         {
           "type": "null"

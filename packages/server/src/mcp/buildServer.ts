@@ -318,9 +318,7 @@ const attachmentIdParam = idParam.describe('Opaque attachment ID returned by mes
 const addressList = z
   .array(z.string().min(1).max(MAX_ADDRESS_CHARS))
   .max(MAX_RECIPIENTS)
-  .describe(
-    'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
-  );
+  .describe('Recipients, each "Name <a@x.com>" or "a@x.com"');
 const searchString = z.string().max(MAX_SEARCH_CHARS);
 
 const queryShape = {
