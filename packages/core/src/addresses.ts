@@ -12,6 +12,7 @@ export function parseAddressList(raw: string | undefined): EmailAddress[] {
   const out: EmailAddress[] = [];
   let depth = 0;
   let inQuotes = false;
+  let escaped = false;
   let current = '';
   const flush = () => {
     const addr = parseHeaderAddress(current.trim());
@@ -19,7 +20,9 @@ export function parseAddressList(raw: string | undefined): EmailAddress[] {
     current = '';
   };
   for (const ch of raw) {
-    if (ch === '"') inQuotes = !inQuotes;
+    if (escaped) escaped = false;
+    else if (inQuotes && ch === '\\') escaped = true;
+    else if (ch === '"') inQuotes = !inQuotes;
     else if (!inQuotes && ch === '(') depth++;
     else if (!inQuotes && ch === ')') depth = Math.max(0, depth - 1);
     if (ch === ',' && !inQuotes && depth === 0) flush();
@@ -31,6 +34,8 @@ export function parseAddressList(raw: string | undefined): EmailAddress[] {
 
 function parseHeaderAddress(raw: string): EmailAddress | null {
   if (!raw) return null;
+  const exact = parseSingleAddress(raw);
+  if (exact) return exact;
   const angled = raw.match(/^\s*(?:"?([^"]*)"?\s+)?<([^>]+)>\s*$/);
   if (angled?.[2]) {
     const name = angled[1]?.trim();
@@ -44,6 +49,11 @@ function parseHeaderAddress(raw: string): EmailAddress | null {
   return null;
 }
 
+/** Whether an address a caller gave is one address, with nothing such as a group name or comment attached. */
+function isInputAddress(email: string): boolean {
+  return ADDRESS.test(email) && !/[():\\]/.test(email);
+}
+
 /**
  * Parse one recipient or sender address a caller gave: either the whole string is the address
  * ("ann@example.com"), or a display name is followed by one address in angle brackets
@@ -53,7 +63,7 @@ function parseHeaderAddress(raw: string): EmailAddress | null {
 export function parseSingleAddress(raw: string): EmailAddress | null {
   const value = raw.trim();
   if (!value || /[\r\n]/.test(value)) return null;
-  if (!/[<>"]/.test(value)) return ADDRESS.test(value) ? { email: value } : null;
+  if (!/[<>]/.test(value)) return isInputAddress(value) ? { email: value } : null;
 
   let name: string;
   let rest: string;
@@ -66,13 +76,15 @@ export function parseSingleAddress(raw: string): EmailAddress | null {
     const open = value.indexOf('<');
     if (open < 0) return null;
     name = value.slice(0, open).trim();
-    if (/[<>"]/.test(name)) return null;
+    // A comma, semicolon or second address would mean more than one recipient; quote a name that needs them.
+    if (/[<>",;]/.test(name)) return null;
     rest = value.slice(open);
   }
 
   const angled = rest.match(/^\s*<([^<>]*)>$/);
   if (!angled) return null;
   const email = angled[1]!.trim();
-  if (!ADDRESS.test(email)) return null;
+  if (!isInputAddress(email)) return null;
+  if (!value.startsWith('"') && name.includes('@') && name.toLowerCase() !== email.toLowerCase()) return null;
   return { email, ...(name ? { name } : {}) };
 }
