@@ -130,10 +130,10 @@ const labelParams = z
 const attachmentParams = z.object({ accountId, messageId, attachmentId }).strict();
 
 // z.email() leaves out characters RFC 5322 allows before the @, such as the slash in
-// billing/team@example.com. Quoted local parts stay unsupported.
+// billing/team@example.com, and punycode top-level domains such as xn--p1ai. Quoted local parts stay unsupported.
 const atom = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
 const mailAddress = z.email({
-  pattern: new RegExp(`^${atom}(?:\\.${atom})*@(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$`),
+  pattern: new RegExp(`^${atom}(?:\\.${atom})*@(?:[A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]$`),
 });
 const EmailAddressSchema = z
   .object({ email: mailAddress, name: z.string().min(1).optional() })

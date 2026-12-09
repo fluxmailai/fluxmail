@@ -478,7 +478,7 @@ describe('REST email operations', () => {
 
   it('accepts recipients with any character RFC 5322 allows before the @', async () => {
     const { app, auth, service } = fixture();
-    for (const email of ['billing/team@example.com', 'a!#$%&*=?^_`{|}~-b@example.com']) {
+    for (const email of ['billing/team@example.com', 'a!#$%&*=?^_`{|}~-b@example.com', 'info@example.xn--p1ai']) {
       const response = await app.request(
         '/api/v1/accounts/acct_1/drafts',
         jsonRequest('POST', { ...draftBody, cc: [{ name: 'Billing', email }] }, auth),
@@ -494,6 +494,7 @@ describe('REST email operations', () => {
       'bill..ing@example.com',
       'billing"team@example.com',
       'billing@example',
+      'billing@example.-com',
     ]) {
       const response = await app.request(
         '/api/v1/accounts/acct_1/drafts',
@@ -501,6 +502,15 @@ describe('REST email operations', () => {
       );
       expect(response.status).toBe(400);
     }
+    const sent = await app.request(
+      '/api/v1/accounts/acct_1/send',
+      jsonRequest(
+        'POST',
+        { ...draftBody, to: [{ email: 'billing/team@example.com' }] },
+        { ...auth, 'idempotency-key': 'slash-recipient' },
+      ),
+    );
+    expect(sent.status).toBeLessThan(300);
   });
 
   it('strictly validates query strings and JSON bodies', async () => {
