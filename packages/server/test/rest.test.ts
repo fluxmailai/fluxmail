@@ -476,6 +476,33 @@ describe('REST email operations', () => {
     await expect(attachment.text()).resolves.toBe('hello');
   });
 
+  it('accepts recipients with any character RFC 5322 allows before the @', async () => {
+    const { app, auth, service } = fixture();
+    for (const email of ['billing/team@example.com', 'a!#$%&*=?^_`{|}~-b@example.com']) {
+      const response = await app.request(
+        '/api/v1/accounts/acct_1/drafts',
+        jsonRequest('POST', { ...draftBody, cc: [{ name: 'Billing', email }] }, auth),
+      );
+      expect(response.status).toBe(201);
+      expect(service.createDraft).toHaveBeenLastCalledWith(
+        'acct_1',
+        expect.objectContaining({ cc: [{ name: 'Billing', email }] }),
+      );
+    }
+    for (const email of [
+      '.billing@example.com',
+      'bill..ing@example.com',
+      'billing"team@example.com',
+      'billing@example',
+    ]) {
+      const response = await app.request(
+        '/api/v1/accounts/acct_1/drafts',
+        jsonRequest('POST', { ...draftBody, cc: [{ email }] }, auth),
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
   it('strictly validates query strings and JSON bodies', async () => {
     const { app, auth } = fixture();
     const badBoolean = await app.request('/api/v1/accounts/acct_1/messages?read=1', { headers: auth });
