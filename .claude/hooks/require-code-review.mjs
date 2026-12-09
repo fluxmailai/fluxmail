@@ -615,13 +615,19 @@ function runHook() {
         return;
       }
       // GH_HOST moves every call to another host. GH_REPO only fills in
-      // gh's placeholder for the current repository.
-      const set = (name) => {
-        const assigned = plain.match(new RegExp(String.raw`(?:^|[\s;&|(])${name}=(\S*)`));
-        return assigned ? assigned[1] : process.env[name];
+      // gh's placeholder for the current repository. An assignment counts
+      // wherever the shell runs it, in this command or in a substitution or
+      // script it runs, but not as text in a quoted body.
+      const scripts = [plain, ...inners.map(unquoted)];
+      const values = (name) => {
+        const assignment = new RegExp(String.raw`(?:^|[\s;&|(])${name}=(\S*)`, 'g');
+        const assigned = scripts.flatMap((script) => [...script.matchAll(assignment)].map((match) => match[1]));
+        return assigned.length ? assigned : [process.env[name]];
       };
-      const host = set('GH_HOST');
-      if ((host && host !== 'github.com') || (api.current && set('GH_REPO'))) {
+      if (
+        values('GH_HOST').some((host) => host && host !== 'github.com') ||
+        (api.current && values('GH_REPO').some(Boolean))
+      ) {
         deny(
           'Pull request blocked: GH_REPO or GH_HOST can point gh at another repository, so the review gate could not tell where this pull request goes. Write the path out as repos/OWNER/REPO/pulls and leave those variables unset.',
         );

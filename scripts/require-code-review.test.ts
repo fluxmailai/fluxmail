@@ -141,6 +141,7 @@ const gated = [
   "git commit -m \"it's done\" && git push && gh pr create --title 'fix: x' --fill",
   // Text in a body isn't an assignment, and an SSH alias may be github.com.
   "gh api repos/o/r/pulls -f title=x -f body='Set GH_HOST=ghe to use it'",
+  'bash -c \'gh api repos/o/r/pulls -f title=x -f body="Set GH_HOST=ghe"\'',
   'gh api repos/alias/r/pulls -f title=x',
 ];
 const reads = [
@@ -192,6 +193,11 @@ const refused = [
   // A REST call elsewhere next to a CLI one, and a call sent to another host.
   'gh pr create --fill; gh api repos/other/repo/pulls -f title=x',
   'GH_HOST=ghe.corp gh api repos/o/r/pulls -f title=x',
+  // The same variables set inside a script or substitution.
+  "bash -c 'GH_REPO=other/x gh api repos/{owner}/{repo}/pulls -f title=x'",
+  'bash -c "GH_REPO=other/x gh api repos/{owner}/{repo}/pulls -f title=x"',
+  'echo "$(GH_REPO=other/x gh api repos/{owner}/{repo}/pulls -f title=x)"',
+  "bash -c 'GH_HOST=ghe.corp gh api repos/o/r/pulls -f title=x'",
 ];
 
 test('blocks opening a pull request, by CLI or REST, before a review', { timeout: 120_000 }, async () => {
