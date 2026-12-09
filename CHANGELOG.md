@@ -4,8 +4,25 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-09
+
+### Changed
+
+- [MCP / CLI] **Breaking:** Reject a recipient whose display name has an unquoted comma, semicolon, `@` or double quote, such as `Smith, Ann <ann@example.com>`, or that ends in a comment, such as `ann@example.com (Ann)`, with `invalid_request`. Put the name in double quotes, as in `"Smith, Ann" <ann@example.com>`, and escape a double quote inside it with a backslash; see the [0.35.0 upgrade guide](https://fluxmail.ai/docs/upgrades/0.35.0/). REST users don't need to change anything ([#399](https://github.com/fluxmailai/fluxmail/pull/399))
+- [REST] **Breaking:** Remove hidden HTML and invisible characters from the messages that `GET /api/v1/accounts/{accountId}/messages/{messageId}` and `GET /api/v1/accounts/{accountId}/threads/{threadId}` return, which also drops a message's style sheets and conditional comments. Add `includeHiddenContent=true` to display the mail as it was sent; see the [0.35.0 upgrade guide](https://fluxmail.ai/docs/upgrades/0.35.0/) ([#395](https://github.com/fluxmailai/fluxmail/pull/395))
+- [CLI] **Breaking:** Remove hidden HTML and invisible characters from the messages that `emails get` and `threads get` print. The CLI has no option to print mail as it was sent, so a script that displays `body.html` should read the message through the REST API with `includeHiddenContent=true`; see the [0.35.0 upgrade guide](https://fluxmail.ai/docs/upgrades/0.35.0/) ([#395](https://github.com/fluxmailai/fluxmail/pull/395))
+- [MCP] Remove hidden HTML and invisible characters from the mail that `get_email`, `get_email_body` and `get_thread` return, so a sender can't hide instructions for an agent in a message. Hidden HTML covers comments, `display:none` blocks and text too small to see ([#395](https://github.com/fluxmailai/fluxmail/pull/395))
+- [MCP / CLI / REST] Remove invisible characters from subjects, previews, search excerpts and sender and recipient names in list and search results, and stop quoting a search match that only hidden HTML contains. IDs, addresses, folders, labels and attachment names stay as they are ([#395](https://github.com/fluxmailai/fluxmail/pull/395))
+- [MCP / CLI / REST] Leave hidden HTML out of IMAP previews of HTML-only mail and out of the plain-text quote in replies and forwards ([#395](https://github.com/fluxmailai/fluxmail/pull/395))
+- [MCP] Shorten the instructions an agent gets when it connects, and start them with a warning that mail and attachments are untrusted ([#395](https://github.com/fluxmailai/fluxmail/pull/395))
+
 ### Fixed
 
+- [MCP / CLI] Reject a recipient that only part of the input would supply, such as `billing team@example.com` or `Ann <ann@example.com` with no closing bracket, instead of sending to the address Fluxmail found inside it ([#399](https://github.com/fluxmailai/fluxmail/pull/399))
+- [MCP] Keep double quotes in the name of a recipient that `update_draft` keeps, instead of removing them ([#399](https://github.com/fluxmailai/fluxmail/pull/399))
+- [MCP / CLI / REST] Keep the display name in received headers such as `Ann<ann@example.com>`, and stop splitting an address list at an escaped quote inside a quoted name ([#399](https://github.com/fluxmailai/fluxmail/pull/399))
+- [CLI / REST] Accept recipients with characters such as a slash before the @, as in `billing/team@example.com`, in drafts, sends, forwards and send previews. MCP tools already accepted them ([#397](https://github.com/fluxmailai/fluxmail/pull/397))
+- [MCP / CLI / REST] Finish listing IMAP folders with unread counts within about 20 seconds on servers that need one request per folder for them. Folders Fluxmail hasn't reached by then are listed without `unreadCount`, and the inbox always has its count ([#396](https://github.com/fluxmailai/fluxmail/pull/396))
 - [MCP / CLI / REST] Return the matches a filtered listing or search of a large IMAP folder has already found when a later part of the folder takes the server past the page's time limit. Fluxmail used to return an empty page and find them again on the next one. A listing filtered by date now also returns its page as soon as it has one, instead of reading dates further back first ([#398](https://github.com/fluxmailai/fluxmail/pull/398))
 
 ## [0.34.2] - 2026-12-08
@@ -703,7 +720,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.34.2...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.35.0...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -747,3 +764,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.34.0]: https://github.com/fluxmailai/fluxmail/compare/v0.33.2...v0.34.0
 [0.34.1]: https://github.com/fluxmailai/fluxmail/compare/v0.34.0...v0.34.1
 [0.34.2]: https://github.com/fluxmailai/fluxmail/compare/v0.34.1...v0.34.2
+[0.35.0]: https://github.com/fluxmailai/fluxmail/compare/v0.34.2...v0.35.0
