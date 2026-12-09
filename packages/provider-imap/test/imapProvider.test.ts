@@ -2461,7 +2461,7 @@ describe('ImapProvider connection and pagination state', () => {
     expect(second.exhausted).toBe(true);
   });
 
-  it('fetches a match before searching on when the page before could not fetch it', async () => {
+  it('returns the matches of earlier ranges when a later range runs past the deadline', async () => {
     const { provider, search } = paginationProvider([9_800, 3_000], [folder('INBOX')], undefined, {
       uidNext: 10_001,
       exists: 10_000,
@@ -2473,22 +2473,46 @@ describe('ImapProvider connection and pagination state', () => {
     search.mockImplementation((query) =>
       uidRange(query.uid!)[1] >= 9_800 ? ranged(query) : new Promise<number[]>(() => {}),
     );
-    const options = () => ({ signal: new AbortController().signal, softDeadlineAt: Date.now() + 20 });
 
-    const first = await provider.listMessages({ folder: 'INBOX', text: 'invoice' }, options());
-    clock.mockRestore();
-    const second = await provider.listMessages(
-      { folder: 'INBOX', text: 'invoice' },
-      { ...options(), pageToken: first.nextPageToken },
+    const first = await provider
+      .listMessages(
+        { folder: 'INBOX', text: 'invoice' },
+        { signal: new AbortController().signal, softDeadlineAt: startedAt + 20 },
+      )
+      .finally(() => clock.mockRestore());
+
+    // The match was read before the next range started, so the page keeps it.
+    expect(first.items.map((message) => message.subject)).toEqual(['INBOX-9800']);
+    expect(first).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(search.mock.calls.map(([query]) => query.uid)).toEqual(['9501:*', '7501:9500']);
+    // The next page starts at the range that never answered.
+    const cursor = JSON.parse(Buffer.from(first.nextPageToken!, 'base64url').toString('utf8'));
+    expect(cursor).toMatchObject({ upperUid: 9_500, span: 2_000 });
+    expect(cursor.retry).toBeUndefined();
+  });
+
+  it('stops at the scan limit when it reads the last match of a range', async () => {
+    const newest = Array.from({ length: 1_000 }, (_, index) => 10_000 - index);
+    const { provider, search } = paginationProvider([...newest, 5_000], [folder('INBOX')], undefined, {
+      uidNext: 10_001,
+      exists: 10_000,
+    });
+
+    const first = await provider.listMessages(
+      { folder: 'INBOX', from: 'billing@example.com', hasAttachment: true },
+      { signal: new AbortController().signal, softDeadlineAt: Date.now() + 60_000 },
     );
 
-    // The connection is still searching, so the first page can't fetch the match it found.
-    expect(first).toMatchObject({ items: [], exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
-    // The next page searches down from the match. The range was cut off as it started, so it keeps its size.
-    expect(search.mock.calls.map(([query]) => query.uid)).toEqual(['9501:*', '7501:9500', '7801:9800']);
-    expect(second.items.map((message) => message.subject)).toEqual(['INBOX-9800']);
-    expect(second.nextPageToken).toBeTruthy();
-    expect(second.nextPageToken).not.toBe(first.nextPageToken);
+    expect(first).toMatchObject({
+      items: [],
+      incomplete: true,
+      incompleteReason: 'scan_limit',
+      inspectedCandidates: 1_000,
+    });
+    // The next page starts below the range it read, without searching another range first.
+    expect(search).toHaveBeenCalledTimes(1);
+    const cursor = JSON.parse(Buffer.from(first.nextPageToken!, 'base64url').toString('utf8'));
+    expect(cursor).toMatchObject({ upperUid: 8_000 });
   });
 
   it('searches a smaller range after one that never answered, then reports a search timeout', async () => {
@@ -2552,7 +2576,7 @@ describe('ImapProvider connection and pagination state', () => {
     expect(search.mock.calls.map(([query]) => query.uid).slice(3, 5)).toEqual(['9501:*', '9501:*']);
   });
 
-  it('reports the time limit when a page stops at its first match to fetch it', async () => {
+  it('keeps a match of a filtered search when the next range never answers', async () => {
     const { provider, search } = paginationProvider([9_800, 3_000], [folder('INBOX')], undefined, {
       uidNext: 10_001,
       exists: 10_000,
@@ -2575,8 +2599,10 @@ describe('ImapProvider connection and pagination state', () => {
       pageToken: first.nextPageToken,
     });
 
-    expect(second.items.map((message) => message.subject)).toEqual(['INBOX-9800']);
-    expect(second).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(first.items.map((message) => message.subject)).toEqual(['INBOX-9800']);
+    expect(first).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(second.items.map((message) => message.subject)).toEqual(['INBOX-3000']);
+    expect(second.exhausted).toBe(true);
   });
 
   it('grows the ranges of a small folder past the limit for a large one', async () => {
