@@ -51,7 +51,19 @@ function parseHeaderAddress(raw: string): EmailAddress | null {
 
 /** Whether an address a caller gave is one address, with nothing such as a group name or comment attached. */
 function isInputAddress(email: string): boolean {
-  return ADDRESS.test(email) && !/[():\\]/.test(email);
+  // A quoted local part, such as "a:b"@example.com, may hold the punctuation a group name or comment would use.
+  return ADDRESS.test(email) && !/[():\\]/.test(email.replace(/^"(?:[^"\\]|\\.)*"(?=@)/, ''));
+}
+
+/**
+ * Write an address as a recipient or sender argument that parseSingleAddress reads back as the same address.
+ * A display name is quoted when it needs to be, and a line break in it becomes a space.
+ */
+export function formatAddressArgument(address: EmailAddress): string {
+  const name = address.name?.replace(/[\r\n]+/g, ' ');
+  if (!name) return address.email;
+  const plain = name === name.trim() && !/[<>",;@:()[\]\\]/.test(name);
+  return plain ? `${name} <${address.email}>` : `"${name.replace(/[\\"]/g, '\\$&')}" <${address.email}>`;
 }
 
 /**

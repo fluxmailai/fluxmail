@@ -1,3 +1,4 @@
+import { formatAddressArgument } from '../addresses.js';
 import type { AttachmentInput, AttachmentMeta, AttachmentReference, EmailAddress, Message } from '../types.js';
 
 /** The update_draft arguments that change a draft's content. */
@@ -12,13 +13,6 @@ export interface DraftUpdateFields {
   attachments?: Array<Partial<AttachmentInput> & Partial<AttachmentReference>>;
   replyToMessageId?: string;
   replyAll?: boolean;
-}
-
-function addressArgument(address: EmailAddress): string {
-  // The argument is parsed back as one address, which can't hold a line break in its name.
-  if (!address.name) return address.email;
-  const name = address.name.replace(/[\r\n]+/g, ' ').replace(/[\\"]/g, '\\$&');
-  return `"${name}" <${address.email}>`;
 }
 
 /** Whether the HTML refers to the inline image with this Content-ID, and not only to one it begins. */
@@ -94,7 +88,7 @@ export async function mergeDraftUpdate<T extends DraftUpdateFields>(
     RecipientField,
     EmailAddress[],
   ][]) {
-    merged[field] = addresses.map(addressArgument);
+    merged[field] = addresses.map(formatAddressArgument);
   }
   if (merged.subject === undefined && current.subject) merged.subject = current.subject;
   if (merged.bodyText === undefined && merged.bodyHtml === undefined) {

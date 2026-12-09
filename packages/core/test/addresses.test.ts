@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseAddressList, parseSingleAddress } from '../src/index.js';
+import { formatAddressArgument, parseAddressList, parseSingleAddress } from '../src/index.js';
 
 describe('parseAddressList', () => {
   it('parses a mixed list', () => {
@@ -73,6 +73,8 @@ describe('parseSingleAddress', () => {
   });
   it('accepts a quoted local part', () => {
     expect(parseSingleAddress('"john.doe"@example.com')).toEqual({ email: '"john.doe"@example.com' });
+    expect(parseSingleAddress('"a:b"@example.com')).toEqual({ email: '"a:b"@example.com' });
+    expect(parseSingleAddress('Ann <"a(b)"@example.com>')).toEqual({ name: 'Ann', email: '"a(b)"@example.com' });
     expect(parseSingleAddress('Ann <"john.doe"@example.com>')).toEqual({
       name: 'Ann',
       email: '"john.doe"@example.com',
@@ -131,5 +133,33 @@ describe('parseSingleAddress', () => {
     expect(parseSingleAddress('Ann\r\nBcc: x <ann@example.com>')).toBeNull();
     expect(parseSingleAddress('')).toBeNull();
     expect(parseSingleAddress('   ')).toBeNull();
+  });
+});
+
+describe('formatAddressArgument', () => {
+  it('writes an address that parses back to the same address', () => {
+    const names = [
+      'Ann Example',
+      'Smith, Ann',
+      'Ann "A" Lee',
+      'Bob \\',
+      'Billing <Team>',
+      'ann@example.com',
+      ' Padded ',
+    ];
+    for (const name of names) {
+      const address = { name, email: 'ann@example.com' };
+      expect(parseSingleAddress(formatAddressArgument(address)), name).toEqual({
+        name: name.trim(),
+        email: address.email,
+      });
+    }
+    expect(formatAddressArgument({ name: 'Ann Example', email: 'ann@example.com' })).toBe(
+      'Ann Example <ann@example.com>',
+    );
+    expect(formatAddressArgument({ name: 'Smith, Ann', email: 'ann@example.com' })).toBe(
+      '"Smith, Ann" <ann@example.com>',
+    );
+    expect(formatAddressArgument({ email: 'ann@example.com' })).toBe('ann@example.com');
   });
 });
