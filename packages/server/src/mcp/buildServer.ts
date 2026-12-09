@@ -18,6 +18,7 @@ import type {
   ToolCallback,
 } from '@modelcontextprotocol/server';
 import {
+  ADDRESS_FORMAT_HINT,
   attachmentItemError,
   isEmailError,
   type AttachmentInput,
@@ -415,7 +416,9 @@ function parseAddresses(raw: string[] | undefined): EmailAddress[] | undefined {
   if (!raw) return undefined;
   const parsed = raw.map((r) => {
     const addr = parseSingleAddress(r);
-    if (!addr) throw new ClientInputError('invalid_request', `Could not parse email address: "${r}"`);
+    if (!addr) {
+      throw new ClientInputError('invalid_request', `Could not parse email address: "${r}". ${ADDRESS_FORMAT_HINT}`);
+    }
     return addr;
   });
   return parsed;

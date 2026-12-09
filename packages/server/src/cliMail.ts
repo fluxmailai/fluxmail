@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { lookup as lookupMimeType } from 'mime-types';
 import {
+  ADDRESS_FORMAT_HINT,
   EmailError,
   parseEmailSearch,
   parseSingleAddress,
@@ -140,7 +141,9 @@ function readJsonInput(source: string): Record<string, unknown> {
 function parseAddresses(values: string[]): EmailAddress[] {
   return values.map((value) => {
     const parsed = parseSingleAddress(value);
-    if (!parsed) throw new EmailError('invalid_request', `Could not parse email address: "${value}".`);
+    if (!parsed) {
+      throw new EmailError('invalid_request', `Could not parse email address: "${value}". ${ADDRESS_FORMAT_HINT}`);
+    }
     return parsed;
   });
 }

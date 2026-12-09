@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { formatAddressArgument, parseAddressList, parseSingleAddress } from '../src/index.js';
+import { ADDRESS_FORMAT_HINT, formatAddressArgument, parseAddressList, parseSingleAddress } from '../src/index.js';
+
+describe('ADDRESS_FORMAT_HINT', () => {
+  it('gives examples that parseSingleAddress accepts', () => {
+    expect(ADDRESS_FORMAT_HINT).toContain('"Smith, Ann" <ann@example.com>');
+    expect(parseSingleAddress('ann@example.com')).toEqual({ email: 'ann@example.com' });
+    expect(parseSingleAddress('Ann Smith <ann@example.com>')).toEqual({ name: 'Ann Smith', email: 'ann@example.com' });
+    expect(parseSingleAddress('"Smith, Ann" <ann@example.com>')).toEqual({
+      name: 'Smith, Ann',
+      email: 'ann@example.com',
+    });
+    expect(parseSingleAddress('Smith, Ann <ann@example.com>')).toBeNull();
+  });
+});
 
 describe('parseAddressList', () => {
   it('parses a mixed list', () => {
