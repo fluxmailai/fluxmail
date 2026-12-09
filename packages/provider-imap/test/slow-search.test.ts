@@ -44,8 +44,13 @@ interface SlowServer {
   messages: number;
   /** UIDs a text search matches. */
   matches: number[];
-  /** How long the server reads each message a search covers, like one without a text index. */
-  msPerMessage: number;
+  /**
+   * How long the server reads each message a search covers, like one without a text index. A function gives each
+   * message its own cost, like a server that has recent messages' headers cached and reads older ones from disk.
+   */
+  msPerMessage: number | ((uid: number) => number);
+  /** How long the server takes to read each message a FETCH names. It answers at once without it. */
+  fetchMsPerMessage?: (uid: number) => number;
   /**
    * With folder, every search takes as long as one of the whole folder, however few messages it covers,
    * like Yahoo's and AOL's servers.
@@ -56,8 +61,21 @@ interface SlowServer {
 }
 
 /** A plaintext IMAP server that takes time to answer a search in proportion to the messages it covers. */
-async function startServer({ messages, matches, msPerMessage, searchCost = 'covered', dayOf = () => 1 }: SlowServer) {
+async function startServer({
+  messages,
+  matches,
+  msPerMessage,
+  fetchMsPerMessage = () => 0,
+  searchCost = 'covered',
+  dayOf = () => 1,
+}: SlowServer) {
   const searched: string[] = [];
+  const costOf = typeof msPerMessage === 'number' ? () => msPerMessage : msPerMessage;
+  const cost = (uids: Iterable<number>, perMessage: (uid: number) => number) => {
+    let total = 0;
+    for (const uid of uids) total += perMessage(uid);
+    return total;
+  };
   const server: Server = createServer((socket: Socket) => {
     sockets.add(socket);
     socket.setEncoding('utf8');
@@ -87,7 +105,7 @@ async function startServer({ messages, matches, msPerMessage, searchCost = 'cove
           const found = matches.filter((uid) => covered.has(uid));
           setTimeout(
             () => write(`* SEARCH ${found.join(' ')}\r\n${tag} OK done\r\n`),
-            (searchCost === 'folder' ? messages : covered.size) * msPerMessage,
+            cost(searchCost === 'folder' ? sequenceUids('1:*', messages) : covered, costOf),
           ).unref();
         } else if (command.startsWith('UID FETCH')) {
           const uids = sequenceUids(words[2]!, messages);
@@ -98,7 +116,7 @@ async function startServer({ messages, matches, msPerMessage, searchCost = 'cove
               `ENVELOPE (NIL "Invoice ${uid}" NIL NIL NIL NIL NIL NIL NIL "<${uid}@example.com>") ` +
               `BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 1 1))\r\n`,
           );
-          write(`${rows.join('')}${tag} OK done\r\n`);
+          setTimeout(() => write(`${rows.join('')}${tag} OK done\r\n`), cost(uids, fetchMsPerMessage)).unref();
         } else if (command.startsWith('LOGOUT')) {
           socket.end(`* BYE bye\r\n${tag} OK done\r\n`);
         } else {
@@ -266,4 +284,43 @@ describe('IMAP date search on a server that searches the whole folder every time
     // The dates widen to January 28, which starts at UID 2,701. The first range is the newest 500 UIDs.
     expect(searched[0]).toBe('2701:3000');
   });
+});
+
+describe('IMAP search on a server that is fast for recent mail and slow for older mail', () => {
+  // 12,000 messages, 400 a day from January 1. The server answers for the newest 2,000 at 0.05 ms a message
+  // and reads each older one for 0.2 ms, so a range of 8,000 older messages takes longer than the page's soft budget.
+  const cachedRecent = {
+    messages: 12_000,
+    matches: [300, 4_000, 10_200, 11_500, 11_990],
+    msPerMessage: (uid: number) => (uid > 10_000 ? 0.05 : 0.2),
+    fetchMsPerMessage: (uid: number) => (uid > 10_000 ? 0.05 : 0.2),
+    dayOf: (uid: number) => Math.min(31, Math.ceil(uid / 400)),
+  };
+
+  it('returns the matches it found before a range ran past the time limit', async () => {
+    const { search, searched } = await slowProvider(cachedRecent);
+
+    const first = await search({ from: 'billing@example.com' });
+    const firstLower = Number(searched[0]!.split(':')[0]);
+    const searchedBefore = searched.length;
+
+    expect(first.items.map((message) => message.subject)).toEqual(['Invoice 11990', 'Invoice 11500', 'Invoice 10200']);
+    expect(first).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+
+    // The next page goes on below the newest range, without searching it again.
+    const next = await search({ from: 'billing@example.com' }, first.nextPageToken);
+    expect(next.items.map((message) => message.subject)).toEqual(['Invoice 4000']);
+    expect(Number(searched[searchedBefore]!.split(':')[1])).toBeLessThan(firstLower);
+  }, 30_000);
+
+  it('returns a page of a date range from the newest range instead of reading more dates', async () => {
+    // January 30 starts at UID 11,601, so the newest range holds fewer dates than a filtered page reads up to.
+    const { search } = await slowProvider(cachedRecent);
+
+    const page = await search({ after: '2026-01-30' });
+
+    expect(page.items.map((message) => message.subject)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `Invoice ${12_000 - index}`),
+    );
+  }, 30_000);
 });

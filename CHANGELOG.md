@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP / CLI / REST] Return the matches a filtered listing or search of a large IMAP folder has already found when a later part of the folder takes the server past the page's time limit. Fluxmail used to return an empty page and find them again on the next one. A listing filtered by date now also returns its page as soon as it has one, instead of reading dates further back first ([#398](https://github.com/fluxmailai/fluxmail/pull/398))
+
 ## [0.34.2] - 2026-12-08
 
 ### Fixed
