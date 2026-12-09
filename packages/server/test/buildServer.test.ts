@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import {
+  ADDRESS_FORMAT_HINT,
   EmailError,
   folderHasMessages,
   FolderNameError,
@@ -244,10 +245,13 @@ describe('MCP optional inputs', () => {
         { to: ['billing team@example.com'] },
         { cc: ['billing team <billing/team@example.com'] },
         { bcc: ['Ann <ann@example.com>>'] },
+        { to: ['Smith, Ann <ann@example.com>'] },
       ]) {
         const result = await client.callTool({ name: 'create_draft', arguments: { bodyText: 'x', ...recipients } });
         expect(result.isError, JSON.stringify(recipients)).toBe(true);
-        expect(JSON.stringify(result.content)).toContain('Could not parse email address');
+        const message = JSON.parse((result.content as Array<{ text: string }>)[0]!.text).message as string;
+        expect(message).toContain('Could not parse email address');
+        expect(message).toContain(ADDRESS_FORMAT_HINT);
       }
       expect(createDraft).not.toHaveBeenCalled();
 

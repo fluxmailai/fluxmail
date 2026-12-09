@@ -1201,13 +1201,18 @@ describe('CLI email commands', () => {
     expect(process.exitCode).toBe(2);
     await run(['drafts', 'create', '--to', 'not an address', '--body', 'test']);
     expect(process.exitCode).toBe(2);
-    for (const recipient of ['billing team@example.com', 'billing team <billing/team@example.com']) {
+    for (const recipient of [
+      'billing team@example.com',
+      'billing team <billing/team@example.com',
+      'Smith, Ann <ann@example.com>',
+    ]) {
       process.exitCode = undefined;
       await run(['drafts', 'create', '--cc', recipient, '--body', 'test']);
       expect(process.exitCode).toBe(2);
       expect(error).toHaveBeenLastCalledWith(
         expect.stringContaining(`Could not parse email address: \\"${recipient}\\"`),
       );
+      expect(error).toHaveBeenLastCalledWith(expect.stringContaining('put it in double quotes'));
     }
 
     expect(requests).toHaveLength(0);
