@@ -1201,6 +1201,10 @@ describe('CLI email commands', () => {
     expect(process.exitCode).toBe(2);
     await run(['drafts', 'create', '--to', 'not an address', '--body', 'test']);
     expect(process.exitCode).toBe(2);
+    await run(['drafts', 'create', '--to', 'billing team@example.com', '--body', 'test']);
+    expect(process.exitCode).toBe(2);
+    await run(['drafts', 'create', '--cc', 'billing team <billing/team@example.com', '--body', 'test']);
+    expect(process.exitCode).toBe(2);
 
     expect(requests).toHaveLength(0);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('--body and --body-file'));

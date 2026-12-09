@@ -236,6 +236,35 @@ describe('MCP optional inputs', () => {
     }
   });
 
+  it('rejects a recipient that only part of the input would supply', async () => {
+    const createDraft = vi.fn().mockResolvedValue(draftMessage);
+    const client = await connectMcp({ enforceQuota: () => undefined, createDraft });
+    try {
+      for (const recipients of [
+        { to: ['billing team@example.com'] },
+        { cc: ['billing team <billing/team@example.com'] },
+        { bcc: ['Ann <ann@example.com>>'] },
+      ]) {
+        const result = await client.callTool({ name: 'create_draft', arguments: { bodyText: 'x', ...recipients } });
+        expect(result.isError, JSON.stringify(recipients)).toBe(true);
+        expect(JSON.stringify(result.content)).toContain('Could not parse email address');
+      }
+      expect(createDraft).not.toHaveBeenCalled();
+
+      const named = await client.callTool({
+        name: 'create_draft',
+        arguments: { bodyText: 'x', cc: ['Billing Team <billing/team@example.com>'] },
+      });
+      expect(named.isError).toBeFalsy();
+      expect(createDraft).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({ cc: [{ name: 'Billing Team', email: 'billing/team@example.com' }] }),
+      );
+    } finally {
+      await client.close();
+    }
+  });
+
   it('passes inline attachment content IDs and dispositions to the service', async () => {
     const createDraft = vi.fn().mockResolvedValue(draftMessage);
     const client = await connectMcp({ enforceQuota: () => undefined, createDraft });

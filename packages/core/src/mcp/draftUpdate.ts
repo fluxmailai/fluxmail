@@ -15,8 +15,10 @@ export interface DraftUpdateFields {
 }
 
 function addressArgument(address: EmailAddress): string {
-  // The argument is parsed back as one address, which can't hold a double quote in its name.
-  return address.name ? `"${address.name.replace(/"/g, '')}" <${address.email}>` : address.email;
+  // The argument is parsed back as one address, which can't hold a line break in its name.
+  if (!address.name) return address.email;
+  const name = address.name.replace(/[\r\n]+/g, ' ').replace(/[\\"]/g, '\\$&');
+  return `"${name}" <${address.email}>`;
 }
 
 /** Whether the HTML refers to the inline image with this Content-ID, and not only to one it begins. */

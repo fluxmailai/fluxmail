@@ -16,6 +16,18 @@ describe('parseAddressList', () => {
     ]);
   });
 
+  it('keeps reading real-world header forms', () => {
+    expect(parseAddressList('ann@example.com (Ann Smith)')).toEqual([{ email: 'ann@example.com' }]);
+    expect(parseAddressList('Ann<ann@example.com>')).toEqual([{ email: 'ann@example.com' }]);
+    expect(parseAddressList('"Ann \\"A\\" Smith" <ann@example.com>')).toEqual([{ email: 'ann@example.com' }]);
+    expect(parseAddressList('Team: a@example.com, b@example.org;')).toEqual([
+      { email: 'a@example.com' },
+      { email: 'b@example.org' },
+    ]);
+    expect(parseAddressList('<ann@example.com>')).toEqual([{ email: 'ann@example.com' }]);
+    expect(parseAddressList('undisclosed-recipients:;')).toEqual([]);
+  });
+
   it('returns empty for undefined/empty', () => {
     expect(parseAddressList(undefined)).toEqual([]);
     expect(parseAddressList('')).toEqual([]);
@@ -38,5 +50,54 @@ describe('parseSingleAddress', () => {
   });
   it('does not salvage a suffix from a malformed bare address', () => {
     expect(parseSingleAddress('a@b@example.com')).toBeNull();
+  });
+  it('accepts a bare address only when it is the whole input', () => {
+    expect(parseSingleAddress('  ann@example.com  ')).toEqual({ email: 'ann@example.com' });
+    expect(parseSingleAddress('billing/team@example.com')).toEqual({ email: 'billing/team@example.com' });
+    expect(parseSingleAddress('billing team@example.com')).toBeNull();
+    expect(parseSingleAddress('Ann ann@example.com')).toBeNull();
+    expect(parseSingleAddress('ann@example.com;')).toBeNull();
+    expect(parseSingleAddress('ann@example.com (Ann)')).toBeNull();
+    expect(parseSingleAddress('ann@example.com, bob@example.com')).toBeNull();
+  });
+  it('rejects unbalanced angle brackets', () => {
+    expect(parseSingleAddress('billing team <billing/team@example.com')).toBeNull();
+    expect(parseSingleAddress('billing team billing/team@example.com>')).toBeNull();
+    expect(parseSingleAddress('ann@example.com>')).toBeNull();
+    expect(parseSingleAddress('<ann@example.com')).toBeNull();
+    expect(parseSingleAddress('Ann <ann@example.com>>')).toBeNull();
+    expect(parseSingleAddress('Ann <<ann@example.com>')).toBeNull();
+    expect(parseSingleAddress('Ann <ann@example.com> <bob@example.com>')).toBeNull();
+    expect(parseSingleAddress('Ann <ann@example.com> extra')).toBeNull();
+    expect(parseSingleAddress('Ann <ann@example.com>;')).toBeNull();
+  });
+  it('accepts the named forms a person writes', () => {
+    expect(parseSingleAddress('<ann@example.com>')).toEqual({ email: 'ann@example.com' });
+    expect(parseSingleAddress('Ann<ann@example.com>')).toEqual({ name: 'Ann', email: 'ann@example.com' });
+    expect(parseSingleAddress('Billing Team <billing/team@example.com>')).toEqual({
+      name: 'Billing Team',
+      email: 'billing/team@example.com',
+    });
+    expect(parseSingleAddress('"Smith, Ann" <ann@example.com>')).toEqual({
+      name: 'Smith, Ann',
+      email: 'ann@example.com',
+    });
+    expect(parseSingleAddress('"Ann \\"A\\" Smith" <ann@example.com>')).toEqual({
+      name: 'Ann "A" Smith',
+      email: 'ann@example.com',
+    });
+    expect(parseSingleAddress('"Billing <Team>" <billing@example.com>')).toEqual({
+      name: 'Billing <Team>',
+      email: 'billing@example.com',
+    });
+    expect(parseSingleAddress('"" <ann@example.com>')).toEqual({ email: 'ann@example.com' });
+  });
+  it('rejects unbalanced quotes and line breaks', () => {
+    expect(parseSingleAddress('"Ann <ann@example.com>')).toBeNull();
+    expect(parseSingleAddress('Ann" <ann@example.com>')).toBeNull();
+    expect(parseSingleAddress('"Ann" ann@example.com')).toBeNull();
+    expect(parseSingleAddress('Ann\r\nBcc: x <ann@example.com>')).toBeNull();
+    expect(parseSingleAddress('')).toBeNull();
+    expect(parseSingleAddress('   ')).toBeNull();
   });
 });

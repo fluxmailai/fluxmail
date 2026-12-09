@@ -1,6 +1,12 @@
 import type { EmailAddress } from './types.js';
 
-/** Parse an RFC 5322 address list ("Ann <a@x.com>, b@y.com") into structured addresses. */
+const ADDRESS = /^[^\s<>,;@]+@[^\s<>,;@]+$/;
+
+/**
+ * Parse an RFC 5322 address list from a received message's header ("Ann <a@x.com>, b@y.com") into
+ * structured addresses. Header parsing is lenient so real-world headers still read; use
+ * parseSingleAddress for addresses a caller gives as recipients or senders.
+ */
 export function parseAddressList(raw: string | undefined): EmailAddress[] {
   if (!raw) return [];
   const out: EmailAddress[] = [];
@@ -8,7 +14,7 @@ export function parseAddressList(raw: string | undefined): EmailAddress[] {
   let inQuotes = false;
   let current = '';
   const flush = () => {
-    const addr = parseSingleAddress(current.trim());
+    const addr = parseHeaderAddress(current.trim());
     if (addr) out.push(addr);
     current = '';
   };
@@ -23,17 +29,50 @@ export function parseAddressList(raw: string | undefined): EmailAddress[] {
   return out;
 }
 
-export function parseSingleAddress(raw: string): EmailAddress | null {
+function parseHeaderAddress(raw: string): EmailAddress | null {
   if (!raw) return null;
   const angled = raw.match(/^\s*(?:"?([^"]*)"?\s+)?<([^>]+)>\s*$/);
   if (angled?.[2]) {
     const name = angled[1]?.trim();
     const email = angled[2].trim();
-    if (!/^[^\s<>,;@]+@[^\s<>,;@]+$/.test(email)) return null;
+    if (!ADDRESS.test(email)) return null;
     return { email, ...(name ? { name } : {}) };
   }
   if ((raw.match(/@/g) ?? []).length !== 1) return null;
   const bare = raw.match(/[^\s<>,;@]+@[^\s<>,;@]+/);
   if (bare) return { email: bare[0] };
   return null;
+}
+
+/**
+ * Parse one recipient or sender address a caller gave: either the whole string is the address
+ * ("ann@example.com"), or a display name is followed by one address in angle brackets
+ * ("Ann <ann@example.com>", '"Smith, Ann" <ann@example.com>'). Anything else returns null, so
+ * mail never goes to an address taken from part of what the caller wrote.
+ */
+export function parseSingleAddress(raw: string): EmailAddress | null {
+  const value = raw.trim();
+  if (!value || /[\r\n]/.test(value)) return null;
+  if (!/[<>"]/.test(value)) return ADDRESS.test(value) ? { email: value } : null;
+
+  let name: string;
+  let rest: string;
+  if (value.startsWith('"')) {
+    const quoted = value.match(/^"((?:[^"\\]|\\.)*)"/);
+    if (!quoted) return null;
+    name = quoted[1]!.replace(/\\(.)/g, '$1').trim();
+    rest = value.slice(quoted[0].length);
+  } else {
+    const open = value.indexOf('<');
+    if (open < 0) return null;
+    name = value.slice(0, open).trim();
+    if (/[<>"]/.test(name)) return null;
+    rest = value.slice(open);
+  }
+
+  const angled = rest.match(/^\s*<([^<>]*)>$/);
+  if (!angled) return null;
+  const email = angled[1]!.trim();
+  if (!ADDRESS.test(email)) return null;
+  return { email, ...(name ? { name } : {}) };
 }

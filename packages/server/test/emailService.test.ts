@@ -1056,6 +1056,18 @@ describe('EmailService send-as selection', () => {
     ).rejects.toThrow('discovery unavailable');
   });
 
+  it('rejects a sender that only part of the input would supply', async () => {
+    const send = vi.fn();
+    const service = serviceWith({ listSendAs: vi.fn().mockResolvedValue(identities), send });
+
+    for (const from of ['Sales sales@example.com', 'Sales <sales@example.com']) {
+      await expect(
+        service.send('acct_1', { from, to: [{ email: 'customer@example.com' }], body: { text: 'Hello' } }),
+      ).rejects.toMatchObject({ code: 'invalid_request', message: expect.stringContaining('Could not parse sender') });
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('rejects an alternate sender when a custom provider cannot discover identities', async () => {
     const service = serviceWith({ send: vi.fn() });
 

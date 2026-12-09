@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '../src/types.js';
+import { parseSingleAddress } from '../src/addresses.js';
 import { mergeDraftUpdate } from '../src/mcp/draftUpdate.js';
 
 const draft: Message = {
@@ -29,7 +30,7 @@ describe('mergeDraftUpdate', () => {
     expect(merged).toEqual({
       accountId: 'a1',
       draftId: 'd1',
-      to: ['"Ann A Lee" <ann@example.com>', 'bo@example.com'],
+      to: ['"Ann \\"A\\" Lee" <ann@example.com>', 'bo@example.com'],
       cc: ['cy@example.com'],
       subject: 'Plan',
       bodyText: 'Old text',
@@ -40,6 +41,15 @@ describe('mergeDraftUpdate', () => {
       ],
     });
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes kept recipients that parse back to the same addresses', async () => {
+    const names = ['Ann "A" Lee', 'Bob "The Builder" \\', 'Billing <Team>, East', 'Back\\slash'];
+    const to = names.map((name, index) => ({ name, email: `p${index}@example.com` }));
+
+    const merged = await mergeDraftUpdate({}, { ...draft, to, attachments: [] }, vi.fn());
+
+    expect(merged.to!.map(parseSingleAddress)).toEqual(to);
   });
 
   it('replaces the named fields and clears empty ones', async () => {
@@ -77,7 +87,7 @@ describe('mergeDraftUpdate', () => {
   it("keeps the draft's recipients and subject over the original's when replying", async () => {
     const merged = await mergeDraftUpdate({ replyToMessageId: 'orig', attachments: [] }, draft, vi.fn());
 
-    expect(merged).toMatchObject({ to: ['"Ann A Lee" <ann@example.com>', 'bo@example.com'], subject: 'Plan' });
+    expect(merged).toMatchObject({ to: ['"Ann \\"A\\" Lee" <ann@example.com>', 'bo@example.com'], subject: 'Plan' });
   });
 
   it('takes reply recipients from the original when the update asks for them again', async () => {
