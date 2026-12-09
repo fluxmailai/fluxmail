@@ -95,7 +95,15 @@ jobs:
         run: |
           version=$(node -p "require('./packages/server/package.json').version")
           mkdir -p .context/mcpb/extracted
-          unzip -qq ".context/mcpb/fluxmail-$version.mcpb" -d .context/mcpb/extracted
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Git for Windows no longer ships unzip. Windows' own tar is bsdtar, which reads zip archives.
+            # The tar that Git Bash finds first is GNU tar, which doesn't.
+            windows_tar="${SYSTEMROOT:-C:/Windows}/System32/tar.exe"
+            "$windows_tar" --version
+            "$windows_tar" -xf ".context/mcpb/fluxmail-$version.mcpb" -C .context/mcpb/extracted
+          else
+            unzip -qq ".context/mcpb/fluxmail-$version.mcpb" -d .context/mcpb/extracted
+          fi
           node scripts/verify-mcpb.mjs .context/mcpb/extracted "$version"
       - name: Verify on Alpine Linux
         if: startsWith(matrix.os, 'ubuntu')
