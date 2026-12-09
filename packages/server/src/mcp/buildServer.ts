@@ -319,7 +319,7 @@ const addressList = z
   .array(z.string().min(1).max(MAX_ADDRESS_CHARS))
   .max(MAX_RECIPIENTS)
   .describe(
-    'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+    'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
   );
 const searchString = z.string().max(MAX_SEARCH_CHARS);
 

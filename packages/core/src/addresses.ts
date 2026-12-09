@@ -70,7 +70,7 @@ export function formatAddressArgument(address: EmailAddress): string {
 export const ADDRESS_FORMAT_HINT =
   'Give one address per recipient, such as ann@example.com or Ann Smith <ann@example.com>. ' +
   'If the name contains a comma, semicolon, @, angle bracket or double quote, put it in double quotes and put a ' +
-  'backslash before each double quote inside it, as in "Smith, Ann" <ann@example.com>.';
+  'backslash before each double quote or backslash inside it, as in "Smith, Ann" <ann@example.com>.';
 
 /**
  * Parse one recipient or sender address a caller gave: either the whole string is the address

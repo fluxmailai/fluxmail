@@ -709,7 +709,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       to: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -720,7 +720,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -729,7 +729,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       cc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -740,7 +740,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -749,7 +749,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       bcc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -760,7 +760,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -922,7 +922,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       to: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -933,7 +933,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -942,7 +942,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       cc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -953,7 +953,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -962,7 +962,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       bcc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -973,7 +973,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1169,7 +1169,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       to: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1180,7 +1180,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1189,7 +1189,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       cc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1200,7 +1200,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1209,7 +1209,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       bcc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1220,7 +1220,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1395,7 +1395,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       to: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1406,7 +1406,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1415,7 +1415,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       cc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1426,7 +1426,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1435,7 +1435,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       bcc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1446,7 +1446,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1707,11 +1707,11 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
           maxLength: 512,
         },
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
       },
       cc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1722,7 +1722,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
@@ -1731,7 +1731,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
       },
       bcc: {
         description:
-          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+          'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
         anyOf: [
           {
             maxItems: 100,
@@ -1742,7 +1742,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
               maxLength: 512,
             },
             description:
-              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name with a comma, semicolon or @ in double quotes, as in "\\"Smith, Ann\\" <a@x.com>"',
+              'Recipients, each "Name <a@x.com>" or "a@x.com". Put a name that contains a comma, semicolon, @, angle bracket or double quote in double quotes, with a backslash before each double quote or backslash inside it',
           },
           {
             type: 'null',
