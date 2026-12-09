@@ -53,7 +53,7 @@ async function countingProvider(server: CountingServer) {
         switch (command?.toUpperCase()) {
           case 'LIST': {
             // LIST "" "" asks only for the hierarchy delimiter.
-            if (/ "" ""$/.test(line)) {
+            if (line.endsWith(' "" ""')) {
               write(`* LIST (\\Noselect) "/" ""\r\n${tag} OK done\r\n`);
               break;
             }
