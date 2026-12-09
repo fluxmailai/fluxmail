@@ -175,17 +175,29 @@ it('lists a folder without an unread count when the server refuses its STATUS', 
   expect(counts(await provider.listFolders())).toEqual({ INBOX: 3, Shared: undefined, Archive: 3 });
 });
 
-it('keeps the limit of two listings at once to each, and lists every count afterwards', async () => {
+it('lists every count after a listing that started during another one', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  const server: CountingServer = { folders, statusMs: 6_000 };
+  let second: Promise<{ unreadCount?: number }[]> | undefined;
+  const server: CountingServer = {
+    folders,
+    statusMs: 500,
+    // The second listing starts at the first one's second STATUS. Both finish within the limit, the first
+    // one first.
+    onStatus: (path) => {
+      if (path === 'Project 0' && !second) second = provider.listFolders();
+    },
+  };
   const { provider, clients } = await countingProvider(server);
 
-  await Promise.all([provider.listFolders(), provider.listFolders()]);
-  server.statusMs = 0;
+  const first = await provider.listFolders();
+  const overlapping = await second!;
+  server.onStatus = undefined;
+  vi.setSystemTime(Date.now() + 60_000);
   const listed = await provider.listFolders();
 
   expect(clients).toHaveLength(1);
-  expect(listed.every((folder) => folder.unreadCount === 3)).toBe(true);
+  for (const listing of [first, overlapping, listed])
+    expect(listing.every((folder) => folder.unreadCount === 3)).toBe(true);
 });
 
 it('answers a STATUS another operation sends while a listing is past its limit', async () => {

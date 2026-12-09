@@ -590,11 +590,14 @@ const RECONNECT_DELAY_MS = 1_000;
 
 const reconnectDelay = () => new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
 
-type CommandRunner = { run: (command: string, ...args: unknown[]) => Promise<unknown> };
+const UNREAD_COUNTS_LIMITED = Symbol('fluxmail.unreadCountsLimited');
+type CommandRunner = {
+  run?: (command: string, ...args: unknown[]) => Promise<unknown>;
+  [UNREAD_COUNTS_LIMITED]?: true;
+};
 
 /** The unread count limit of the folder listing a command belongs to. It starts at the listing's first STATUS. */
 const unreadCountLimit = new AsyncLocalStorage<{ until?: number }>();
-const LIMITED_CLIENTS = new WeakSet<object>();
 
 /**
  * Makes the STATUS commands a folder listing sends fail at once after UNREAD_COUNTS_MS. A server with
@@ -604,10 +607,12 @@ const LIMITED_CLIENTS = new WeakSet<object>();
  * commands, and a STATUS another operation sends on the same connection, pass through.
  */
 function limitUnreadCounts(client: ImapFlow) {
-  if (LIMITED_CLIENTS.has(client)) return;
-  LIMITED_CLIENTS.add(client);
+  // A marker on the client rather than a set of clients, so a wrapper around a reused client finds it too.
+  // A changed imapflow without run lists every count, as before.
   const runner = client as unknown as CommandRunner;
   const run = runner.run;
+  if (runner[UNREAD_COUNTS_LIMITED] || typeof run !== 'function') return;
+  runner[UNREAD_COUNTS_LIMITED] = true;
   runner.run = function (this: unknown, command, ...args) {
     const limit = command === 'STATUS' ? unreadCountLimit.getStore() : undefined;
     if (limit) {
