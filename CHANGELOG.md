@@ -19,6 +19,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 ### Fixed
 
 - [MCP / CLI] Reject a recipient that only part of the input would supply, such as `billing team@example.com` or `Ann <ann@example.com` with no closing bracket, instead of sending to the address Fluxmail found inside it ([#399](https://github.com/fluxmailai/fluxmail/pull/399))
+- [MCP / CLI] Say how to write a recipient Fluxmail can't read, including when to put its display name in double quotes, in the `invalid_request` error ([#401](https://github.com/fluxmailai/fluxmail/pull/401))
 - [MCP] Keep double quotes in the name of a recipient that `update_draft` keeps, instead of removing them ([#399](https://github.com/fluxmailai/fluxmail/pull/399))
 - [MCP / CLI / REST] Keep the display name in received headers such as `Ann<ann@example.com>`, and stop splitting an address list at an escaped quote inside a quoted name ([#399](https://github.com/fluxmailai/fluxmail/pull/399))
 - [CLI / REST] Accept recipients with characters such as a slash before the @, as in `billing/team@example.com`, in drafts, sends, forwards and send previews. MCP tools already accepted them ([#397](https://github.com/fluxmailai/fluxmail/pull/397))
