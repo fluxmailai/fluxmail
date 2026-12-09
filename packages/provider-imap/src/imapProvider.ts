@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   ImapFlow,
@@ -591,27 +592,31 @@ const reconnectDelay = () => new Promise((resolve) => setTimeout(resolve, RECONN
 
 type CommandRunner = { run: (command: string, ...args: unknown[]) => Promise<unknown> };
 
+/** The unread count limit of the folder listing a command belongs to. It starts at the listing's first STATUS. */
+const unreadCountLimit = new AsyncLocalStorage<{ until?: number }>();
+const LIMITED_CLIENTS = new WeakSet<object>();
+
 /**
- * The folders with their unread counts. A server with LIST-STATUS returns them with the listing. For any
- * other, imapflow sends one STATUS per folder, in the order the server listed them, and the STATUS
- * commands it would send after UNREAD_COUNTS_MS fail at once, so their folders have no count. A STATUS
- * already sent may finish after the limit.
+ * Makes the STATUS commands a folder listing sends fail at once after UNREAD_COUNTS_MS. A server with
+ * LIST-STATUS returns unread counts with the listing. For any other, imapflow sends one STATUS per folder,
+ * in the order the server listed them, so the folders it doesn't reach in time have no count. The inbox,
+ * which imapflow may list last, still gets one. A STATUS already sent may finish after the limit. Other
+ * commands, and a STATUS another operation sends on the same connection, pass through.
  */
-async function listWithUnreadCounts(client: ImapFlow): Promise<ListResponse[]> {
-  const deadline = Date.now() + UNREAD_COUNTS_MS;
+function limitUnreadCounts(client: ImapFlow) {
+  if (LIMITED_CLIENTS.has(client)) return;
+  LIMITED_CLIENTS.add(client);
   const runner = client as unknown as CommandRunner;
-  const own = Object.prototype.hasOwnProperty.call(runner, 'run');
   const run = runner.run;
   runner.run = function (this: unknown, command, ...args) {
-    if (command === 'STATUS' && Date.now() >= deadline) return Promise.reject(new Error('Unread count limit'));
+    const limit = command === 'STATUS' ? unreadCountLimit.getStore() : undefined;
+    if (limit) {
+      limit.until ??= Date.now() + UNREAD_COUNTS_MS;
+      const inbox = typeof args[0] === 'string' && args[0].toUpperCase() === 'INBOX';
+      if (Date.now() >= limit.until && !inbox) return Promise.reject(new Error('Unread count limit'));
+    }
     return run.call(this, command, ...args);
   };
-  try {
-    return await client.list({ statusQuery: { unseen: true } });
-  } finally {
-    if (own) runner.run = run;
-    else delete (runner as Partial<CommandRunner>).run;
-  }
 }
 
 /**
@@ -622,10 +627,11 @@ async function listWithUnreadCounts(client: ImapFlow): Promise<ListResponse[]> {
 const FOLDER_LISTING_MS = 60_000;
 
 /**
- * How long listFolders asks a server without LIST-STATUS for unread counts. It
- * sends one STATUS per folder, which a mailbox with hundreds of folders on a
- * slow server can't finish before the caller gives up. Folders it doesn't
- * reach in time are listed without a count.
+ * How long listFolders keeps asking a server without LIST-STATUS for unread
+ * counts. It sends one STATUS per folder, which a mailbox with hundreds of
+ * folders on a slow server can't finish before the caller gives up. Folders it
+ * doesn't reach in time are listed without a count. A listing that connects
+ * again after a dropped connection keeps the same limit.
  */
 const UNREAD_COUNTS_MS = 20_000;
 const FOLDER_LISTING = Symbol('fluxmail.folderListing');
@@ -1007,13 +1013,19 @@ export class ImapProvider implements EmailProvider {
    */
   private async refreshFolders(clientOverride?: ImapFlow, unreadCounts = false): Promise<ResolvedFolders> {
     const closes = this.closes;
+    const limit = {};
     for (let attempt = 0; ; attempt++) {
       let client: ImapFlow | undefined;
       try {
         client = clientOverride ?? (await this.client());
         // Timed from before the request, so a folder change made while the server answered counts as newer.
         const at = Date.now();
-        const listing = unreadCounts ? await listWithUnreadCounts(client) : await client.list({});
+        let listing: ListResponse[];
+        if (unreadCounts) {
+          limitUnreadCounts(client);
+          const counting = client;
+          listing = await unreadCountLimit.run(limit, () => counting.list({ statusQuery: { unseen: true } }));
+        } else listing = await client.list({});
         (client as ListingClient)[FOLDER_LISTING] = { listing, at };
         this.resolved = resolveFolders(listing, this.options.credentials.folderOverrides);
         return this.resolved;

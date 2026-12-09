@@ -24,11 +24,17 @@ interface CountingServer {
   statusMs?: number;
   /** A folder the server refuses a STATUS for. */
   refused?: string;
+  /** How far the folder listing moves the clock, like a connection busy with other commands first. */
+  listMs?: number;
+  /** Called when the server receives a STATUS, before it answers. */
+  onStatus?: (path: string) => void;
 }
 
 /** A plaintext IMAP server that lists folders and answers STATUS with three unread messages. */
-async function countingProvider({ folders, listStatus, statusMs = 0, refused }: CountingServer) {
+async function countingProvider(server: CountingServer) {
+  const { folders, listStatus, refused } = server;
   const statuses: string[] = [];
+  const clients: ImapFlow[] = [];
   const capabilities = `IMAP4rev1${listStatus ? ' LIST-STATUS' : ''}`;
   running = createServer((socket) => {
     sockets.add(socket);
@@ -51,6 +57,7 @@ async function countingProvider({ folders, listStatus, statusMs = 0, refused }: 
               write(`* LIST (\\Noselect) "/" ""\r\n${tag} OK done\r\n`);
               break;
             }
+            if (server.listMs) vi.setSystemTime(Date.now() + server.listMs);
             const returning = / RETURN /i.test(line);
             if (returning && listStatus === 'rejected') {
               write(`${tag} BAD RETURN not supported\r\n`);
@@ -65,7 +72,8 @@ async function countingProvider({ folders, listStatus, statusMs = 0, refused }: 
           case 'STATUS': {
             const path = /STATUS "?([^"]+?)"? \(/i.exec(line)![1]!;
             statuses.push(path);
-            if (statusMs) vi.setSystemTime(Date.now() + statusMs);
+            if (server.statusMs) vi.setSystemTime(Date.now() + server.statusMs);
+            server.onStatus?.(path);
             write(
               path === refused
                 ? `${tag} NO Permission denied\r\n`
@@ -101,10 +109,20 @@ async function countingProvider({ folders, listStatus, statusMs = 0, refused }: 
       remove: async () => {},
       invalidateMailbox: async () => {},
     },
-    imapFactory: (options) =>
-      new ImapFlow({ ...options, host: '127.0.0.1', port, secure: false, doSTARTTLS: false, logger: false }),
+    imapFactory: (options) => {
+      const client = new ImapFlow({
+        ...options,
+        host: '127.0.0.1',
+        port,
+        secure: false,
+        doSTARTTLS: false,
+        logger: false,
+      });
+      clients.push(client);
+      return client;
+    },
   });
-  return { provider, statuses };
+  return { provider, statuses, clients };
 }
 
 const folders = ['INBOX', ...Array.from({ length: 10 }, (_, index) => `Project ${index}`)];
@@ -155,4 +173,54 @@ it('lists a folder without an unread count when the server refuses its STATUS', 
   const { provider } = await countingProvider({ folders: ['INBOX', 'Shared', 'Archive'], refused: 'Shared' });
 
   expect(counts(await provider.listFolders())).toEqual({ INBOX: 3, Shared: undefined, Archive: 3 });
+});
+
+it('keeps the limit of two listings at once to each, and lists every count afterwards', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const server: CountingServer = { folders, statusMs: 6_000 };
+  const { provider, clients } = await countingProvider(server);
+
+  await Promise.all([provider.listFolders(), provider.listFolders()]);
+  server.statusMs = 0;
+  const listed = await provider.listFolders();
+
+  expect(clients).toHaveLength(1);
+  expect(listed.every((folder) => folder.unreadCount === 3)).toBe(true);
+});
+
+it('answers a STATUS another operation sends while a listing is past its limit', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  let other: Promise<unknown> | undefined;
+  const server: CountingServer = {
+    folders,
+    statusMs: 6_000,
+    // At the listing's fourth STATUS, 24 seconds in, something else on the connection asks for one.
+    onStatus: (path) => {
+      if (path === 'Project 2') other = clients[0]!.status('Project 9', { unseen: true });
+    },
+  };
+  const { provider, clients } = await countingProvider(server);
+
+  await provider.listFolders();
+
+  await expect(other).resolves.toEqual({ path: 'Project 9', unseen: 3 });
+});
+
+it('starts the limit at the first STATUS, after the connection was busy with other commands', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const { provider } = await countingProvider({ folders, listMs: 25_000 });
+
+  const listed = await provider.listFolders();
+
+  expect(listed.every((folder) => folder.unreadCount === 3)).toBe(true);
+});
+
+it('asks for the inbox count past the limit when the server lists the inbox last', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const { provider, statuses } = await countingProvider({ folders: [...folders.slice(1), 'INBOX'], statusMs: 6_000 });
+
+  const listed = await provider.listFolders();
+
+  expect(statuses).toEqual(['Project 0', 'Project 1', 'Project 2', 'Project 3', 'INBOX']);
+  expect(counts(listed)).toMatchObject({ INBOX: 3, 'Project 4': undefined });
 });
