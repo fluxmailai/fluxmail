@@ -137,6 +137,8 @@ describe.skipIf(!host)('GreenMail integration', () => {
     for (const [role, path] of Object.entries(overrides)) {
       expect(listed.find((folder) => folder.id === path)).toMatchObject({ role, roleSource: 'user' });
     }
+    // GreenMail has no LIST-STATUS, so each count comes from its own STATUS.
+    expect(listed.find((folder) => folder.id === 'INBOX')).toMatchObject({ unreadCount: expect.any(Number) });
   });
 
   it('delivers through SMTP, saves Sent, and keeps Bcc out of the delivered copy', async () => {

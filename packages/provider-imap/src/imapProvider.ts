@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   ImapFlow,
@@ -589,12 +590,55 @@ const RECONNECT_DELAY_MS = 1_000;
 
 const reconnectDelay = () => new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
 
+const UNREAD_COUNTS_LIMITED = Symbol('fluxmail.unreadCountsLimited');
+type CommandRunner = {
+  run?: (command: string, ...args: unknown[]) => Promise<unknown>;
+  [UNREAD_COUNTS_LIMITED]?: true;
+};
+
+/** The unread count limit of the folder listing a command belongs to. It starts at the listing's first STATUS. */
+const unreadCountLimit = new AsyncLocalStorage<{ until?: number }>();
+
+/**
+ * Makes the STATUS commands a folder listing sends fail at once after UNREAD_COUNTS_MS. A server with
+ * LIST-STATUS returns unread counts with the listing. For any other, imapflow sends one STATUS per folder,
+ * in the order the server listed them, so the folders it doesn't reach in time have no count. The inbox,
+ * which imapflow may list last, still gets one. A STATUS already sent may finish after the limit. Other
+ * commands, and a STATUS another operation sends on the same connection, pass through.
+ */
+function limitUnreadCounts(client: ImapFlow) {
+  // A marker on the client rather than a set of clients, so a wrapper around a reused client finds it too.
+  // A changed imapflow without run lists every count, as before.
+  const runner = client as unknown as CommandRunner;
+  const run = runner.run;
+  if (runner[UNREAD_COUNTS_LIMITED] || typeof run !== 'function') return;
+  runner[UNREAD_COUNTS_LIMITED] = true;
+  runner.run = function (this: unknown, command, ...args) {
+    const limit = command === 'STATUS' ? unreadCountLimit.getStore() : undefined;
+    if (limit) {
+      limit.until ??= Date.now() + UNREAD_COUNTS_MS;
+      const inbox = typeof args[0] === 'string' && args[0].toUpperCase() === 'INBOX';
+      if (Date.now() >= limit.until && !inbox) return Promise.reject(new Error('Unread count limit'));
+    }
+    return run.call(this, command, ...args);
+  };
+}
+
 /**
  * How long a connection's folder listing serves its later searches and flag
  * changes. Listing folders takes the server two commands, and a search only
  * needs it to turn a folder name or role into a path.
  */
 const FOLDER_LISTING_MS = 60_000;
+
+/**
+ * How long listFolders keeps asking a server without LIST-STATUS for unread
+ * counts. It sends one STATUS per folder, which a mailbox with hundreds of
+ * folders on a slow server can't finish before the caller gives up. Folders it
+ * doesn't reach in time are listed without a count. A listing that connects
+ * again after a dropped connection keeps the same limit.
+ */
+const UNREAD_COUNTS_MS = 20_000;
 const FOLDER_LISTING = Symbol('fluxmail.folderListing');
 type ListingClient = ImapFlow & { [FOLDER_LISTING]?: { listing: ListResponse[]; at: number } };
 /**
@@ -974,13 +1018,19 @@ export class ImapProvider implements EmailProvider {
    */
   private async refreshFolders(clientOverride?: ImapFlow, unreadCounts = false): Promise<ResolvedFolders> {
     const closes = this.closes;
+    const limit = {};
     for (let attempt = 0; ; attempt++) {
       let client: ImapFlow | undefined;
       try {
         client = clientOverride ?? (await this.client());
         // Timed from before the request, so a folder change made while the server answered counts as newer.
         const at = Date.now();
-        const listing = await client.list(unreadCounts ? { statusQuery: { unseen: true } } : {});
+        let listing: ListResponse[];
+        if (unreadCounts) {
+          limitUnreadCounts(client);
+          const counting = client;
+          listing = await unreadCountLimit.run(limit, () => counting.list({ statusQuery: { unseen: true } }));
+        } else listing = await client.list({});
         (client as ListingClient)[FOLDER_LISTING] = { listing, at };
         this.resolved = resolveFolders(listing, this.options.credentials.folderOverrides);
         return this.resolved;
