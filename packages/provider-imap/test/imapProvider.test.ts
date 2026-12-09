@@ -1077,6 +1077,7 @@ describe('ImapProvider connection and pagination state', () => {
       connect: vi.fn().mockResolvedValue(undefined),
       close: vi.fn(),
       logout: vi.fn(() => new Promise<void>(() => {})),
+      capabilities: new Map(),
       list: vi.fn().mockResolvedValue([]),
     };
     const provider = new ImapProvider({
@@ -1678,13 +1679,68 @@ describe('ImapProvider connection and pagination state', () => {
   });
 
   it('requests unread counts only when listing folders', async () => {
-    const { provider, list } = paginationProvider([1]);
+    const { provider, list, fake } = paginationProvider([1]);
+    fake.capabilities.set('LIST-STATUS', true);
 
     await provider.listMessages({ folder: 'INBOX' }, { signal: new AbortController().signal });
     expect(list).toHaveBeenLastCalledWith({});
 
     await provider.listFolders();
     expect(list).toHaveBeenLastCalledWith({ statusQuery: { unseen: true } });
+  });
+
+  it('asks a server without LIST-STATUS for unread counts one folder at a time', async () => {
+    const { provider, list, fake } = paginationProvider([1], [folder('Sent'), folder('Archive'), folder('INBOX')]);
+    const status = vi.fn(async (path: string) => ({ path, unseen: path.length }));
+    Object.assign(fake, { status });
+
+    const folders = await provider.listFolders();
+
+    expect(list).toHaveBeenLastCalledWith({});
+    expect(status.mock.calls.map(([path]) => path)).toEqual(['INBOX', 'Sent', 'Archive']);
+    expect(folders).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'INBOX', unreadCount: 5 }),
+        expect.objectContaining({ id: 'Archive', unreadCount: 7 }),
+      ]),
+    );
+  });
+
+  it('lists the remaining folders without unread counts after 20 seconds', async () => {
+    const listed = [folder('INBOX'), ...Array.from({ length: 10 }, (_, index) => folder(`Project ${index}`))];
+    const { provider, fake } = paginationProvider([1], listed);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // Each STATUS takes the server 6 seconds.
+      const status = vi.fn(async (path: string) => {
+        vi.setSystemTime(Date.now() + 6_000);
+        return { path, unseen: 1 };
+      });
+      Object.assign(fake, { status });
+
+      const folders = await provider.listFolders();
+
+      expect(status).toHaveBeenCalledTimes(4);
+      expect(folders.find((entry) => entry.id === 'INBOX')).toMatchObject({ unreadCount: 1 });
+      expect(folders.filter((entry) => entry.unreadCount === undefined)).toHaveLength(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lists a folder without an unread count when the server refuses its STATUS', async () => {
+    const { provider, fake } = paginationProvider([1], [folder('INBOX'), folder('Shared')]);
+    Object.assign(fake, {
+      status: vi.fn(async (path: string) => {
+        if (path === 'Shared') throw Object.assign(new Error('Command failed'), { responseStatus: 'NO' });
+        return { path, unseen: 2 };
+      }),
+    });
+
+    const folders = await provider.listFolders();
+
+    expect(folders.find((entry) => entry.id === 'INBOX')).toMatchObject({ unreadCount: 2 });
+    expect(folders.find((entry) => entry.id === 'Shared')).not.toHaveProperty('unreadCount');
   });
 
   it('rejects a page token when the folder changes', async () => {

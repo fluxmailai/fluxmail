@@ -590,11 +590,45 @@ const RECONNECT_DELAY_MS = 1_000;
 const reconnectDelay = () => new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
 
 /**
+ * The folders with their unread counts. A server with LIST-STATUS returns them
+ * with the listing. Otherwise each folder takes a STATUS, the inbox and the
+ * folders the server marks for a role first, until UNREAD_COUNTS_MS pass. A
+ * folder the server refuses a STATUS for is listed without a count.
+ */
+async function listWithUnreadCounts(client: ImapFlow): Promise<ListResponse[]> {
+  if (client.capabilities.has('LIST-STATUS')) return client.list({ statusQuery: { unseen: true } });
+  const listing = await client.list({});
+  const deadline = Date.now() + UNREAD_COUNTS_MS;
+  const rank = (entry: ListResponse) => (entry.path.toUpperCase() === 'INBOX' ? 0 : entry.specialUse ? 1 : 2);
+  const counted = listing
+    .filter((entry) => !entry.flags.has('\\Noselect') && !entry.flags.has('\\NonExistent'))
+    .sort((a, b) => rank(a) - rank(b));
+  for (const entry of counted) {
+    if (Date.now() >= deadline || !client.usable) break;
+    try {
+      const status = await client.status(entry.path, { unseen: true });
+      if (status) entry.status = status;
+    } catch {
+      // The folder keeps no count. A connection the failure closed ends the loop.
+    }
+  }
+  return listing;
+}
+
+/**
  * How long a connection's folder listing serves its later searches and flag
  * changes. Listing folders takes the server two commands, and a search only
  * needs it to turn a folder name or role into a path.
  */
 const FOLDER_LISTING_MS = 60_000;
+
+/**
+ * How long listFolders asks a server without LIST-STATUS for unread counts. It
+ * sends one STATUS per folder, which a mailbox with hundreds of folders on a
+ * slow server can't finish before the caller gives up. Folders it doesn't
+ * reach are listed without a count.
+ */
+const UNREAD_COUNTS_MS = 20_000;
 const FOLDER_LISTING = Symbol('fluxmail.folderListing');
 type ListingClient = ImapFlow & { [FOLDER_LISTING]?: { listing: ListResponse[]; at: number } };
 /**
@@ -980,7 +1014,7 @@ export class ImapProvider implements EmailProvider {
         client = clientOverride ?? (await this.client());
         // Timed from before the request, so a folder change made while the server answered counts as newer.
         const at = Date.now();
-        const listing = await client.list(unreadCounts ? { statusQuery: { unseen: true } } : {});
+        const listing = unreadCounts ? await listWithUnreadCounts(client) : await client.list({});
         (client as ListingClient)[FOLDER_LISTING] = { listing, at };
         this.resolved = resolveFolders(listing, this.options.credentials.folderOverrides);
         return this.resolved;
