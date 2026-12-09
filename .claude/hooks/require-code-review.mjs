@@ -393,7 +393,8 @@ function apiPullRequest(call) {
     return undefined;
   }
   const method = (call.method ?? (call.fields.length || call.input ? 'POST' : 'GET')).toUpperCase();
-  if (method !== 'POST') return undefined;
+  // A method from a variable or a command's output may be POST.
+  if (method !== 'POST' && !/[$`]/.test(method)) return undefined;
   // A path built from a variable counts when the hook can't tell it isn't a
   // pull request: a command's output, or a variable in its last part or
   // before a last part of pulls.

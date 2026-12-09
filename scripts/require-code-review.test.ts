@@ -132,6 +132,10 @@ const gated = [
   'cat path.txt | xargs gh api -f title=x -f head=b -f base=main',
   'xargs -a path.txt gh api -f title=x',
   'gh api graphql -f "$K"=@q.graphql',
+  // A method the hook can't read may be POST.
+  'METHOD=POST; gh api repos/o/r/pulls -X "$METHOD" -f title=x',
+  'gh api repos/o/r/pulls --method=$METHOD -f title=x',
+  'gh api repos/o/r/pulls -X $(echo POST) --input pr.json',
   // gh reads -X=POST as -X POST.
   'gh api -X=POST repos/o/r/pulls --input pr.json',
   'gh api -iX=POST repos/o/r/pulls --input pr.json',
@@ -180,6 +184,7 @@ const reads = [
   "gh api graphql -F number=$PR -f query='query($number: Int!) { viewer { login } }'",
   'gh pr view 12; echo $((1<<2)); gh api repos/o/r/pulls',
   'gh api -X=GET repos/o/r/pulls -f state=open',
+  'gh api -X "$METHOD" repos/o/r/issues/1/comments -f body=x',
   'git commit -m "it\'s done" && gh pr view 12',
   'git commit -m "docs: mention gh pr create and don\'t gate it"',
   // A heredoc closed by `EOF)` still ends there.
