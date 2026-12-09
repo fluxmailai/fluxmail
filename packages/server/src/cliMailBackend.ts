@@ -1,6 +1,6 @@
 import {
   EmailError,
-  formatAddress,
+  formatAddressArgument,
   formatEmailSearch,
   mergeEmailQueries,
   normalizePortableEmailQuery,
@@ -407,7 +407,7 @@ function schedulingUnavailable(): EmailError {
 
 function addressStrings(value: unknown): unknown {
   return Array.isArray(value)
-    ? value.map((item) => (typeof item === 'string' ? item : formatAddress(item as EmailAddress)))
+    ? value.map((item) => (typeof item === 'string' ? item : formatAddressArgument(item as EmailAddress)))
     : value;
 }
 
