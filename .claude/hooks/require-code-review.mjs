@@ -292,10 +292,12 @@ function apiCall(words) {
       const [, name, attached] = long;
       if (API_LONG_VALUE.has(name)) take(name, attached ?? words[++j]);
     } else if (/^-[A-Za-z]/.test(arg)) {
-      // gh reads -if x as -i -f x, so any letter may start a value.
+      // gh reads -if x as -i -f x, so any letter may start a value. It also
+      // reads -X=POST as -X POST.
       for (let k = 1; k < arg.length; k++) {
         if (!API_SHORT_VALUE.has(arg[k])) continue;
-        take(arg[k], k + 1 < arg.length ? arg.slice(k + 1) : words[++j]);
+        const attached = arg.slice(k + 1).replace(/^=(?=.)/, '');
+        take(arg[k], attached || words[++j]);
         break;
       }
     } else if (call.path === undefined) {
