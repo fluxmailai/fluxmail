@@ -589,30 +589,29 @@ const RECONNECT_DELAY_MS = 1_000;
 
 const reconnectDelay = () => new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
 
+type CommandRunner = { run: (command: string, ...args: unknown[]) => Promise<unknown> };
+
 /**
- * The folders with their unread counts. A server with LIST-STATUS returns them
- * with the listing. Otherwise each folder takes a STATUS, the inbox and the
- * folders the server marks for a role first, until UNREAD_COUNTS_MS pass. A
- * folder the server refuses a STATUS for is listed without a count.
+ * The folders with their unread counts. A server with LIST-STATUS returns them with the listing. For any
+ * other, imapflow sends one STATUS per folder, in the order the server listed them, and the STATUS
+ * commands it would send after UNREAD_COUNTS_MS fail at once, so their folders have no count. A STATUS
+ * already sent may finish after the limit.
  */
 async function listWithUnreadCounts(client: ImapFlow): Promise<ListResponse[]> {
-  if (client.capabilities.has('LIST-STATUS')) return client.list({ statusQuery: { unseen: true } });
-  const listing = await client.list({});
   const deadline = Date.now() + UNREAD_COUNTS_MS;
-  const rank = (entry: ListResponse) => (entry.path.toUpperCase() === 'INBOX' ? 0 : entry.specialUse ? 1 : 2);
-  const counted = listing
-    .filter((entry) => !entry.flags.has('\\Noselect') && !entry.flags.has('\\NonExistent'))
-    .sort((a, b) => rank(a) - rank(b));
-  for (const entry of counted) {
-    if (Date.now() >= deadline || !client.usable) break;
-    try {
-      const status = await client.status(entry.path, { unseen: true });
-      if (status) entry.status = status;
-    } catch {
-      // The folder keeps no count. A connection the failure closed ends the loop.
-    }
+  const runner = client as unknown as CommandRunner;
+  const own = Object.prototype.hasOwnProperty.call(runner, 'run');
+  const run = runner.run;
+  runner.run = function (this: unknown, command, ...args) {
+    if (command === 'STATUS' && Date.now() >= deadline) return Promise.reject(new Error('Unread count limit'));
+    return run.call(this, command, ...args);
+  };
+  try {
+    return await client.list({ statusQuery: { unseen: true } });
+  } finally {
+    if (own) runner.run = run;
+    else delete (runner as Partial<CommandRunner>).run;
   }
-  return listing;
 }
 
 /**
@@ -626,7 +625,7 @@ const FOLDER_LISTING_MS = 60_000;
  * How long listFolders asks a server without LIST-STATUS for unread counts. It
  * sends one STATUS per folder, which a mailbox with hundreds of folders on a
  * slow server can't finish before the caller gives up. Folders it doesn't
- * reach are listed without a count.
+ * reach in time are listed without a count.
  */
 const UNREAD_COUNTS_MS = 20_000;
 const FOLDER_LISTING = Symbol('fluxmail.folderListing');
