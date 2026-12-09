@@ -206,7 +206,11 @@ interface Cursor {
   uidValidity?: string;
   /** How many UIDs the folder's next search range covers, from the pace of the page before. */
   span?: number;
-  /** The page before stopped at a search the server hadn't answered, before it could fetch its matches. */
+  /**
+   * Set by older versions when a page stopped at a search the server hadn't answered, before it could fetch the
+   * matches of the ranges before. Pages now read each range's matches before searching the next, so a page with
+   * this token searches as any other.
+   */
   retry?: true;
   /** An earlier page left out a folder it couldn't open, so the search can't be exhausted. */
   skipped?: true;
@@ -707,7 +711,6 @@ function temporarySelectRefusal(error: EmailError): boolean {
 class ClosedDuringSetupError extends EmailError {}
 
 interface SearchWindows {
-  uids: number[];
   /** UIDs the next range should cover. */
   span: number;
   /** The highest UID left to search. An abandoned search of the folder's top leaves it undefined. */
@@ -717,32 +720,32 @@ interface SearchWindows {
   abandoned?: boolean;
   /** The abandoned range was the first, at the smallest size. */
   stuck?: boolean;
-  /** Ranges before the abandoned one found matches, and upperUid is the highest of them. */
-  unfetched?: boolean;
 }
 
 /**
- * Search a folder newest first, one UID range at a time, until enough
- * candidates are found, the deadline passes or the folder is done. A server
- * that reads every message for a search then still answers within the
- * deadline. Each range after the first is sized to finish by the deadline
- * at the pace of the one before, and grows no larger than maxSpan UIDs.
- * With raceDeadline, a range still running at the deadline is abandoned, and
- * the caller must close the connection; the next page searches from the
- * highest match, or from the abandoned range, in smaller ranges. With
- * openTop, topUid is the folder's highest UID as of when the connection
- * opened it, and the first range also covers mail delivered since.
+ * Search a folder newest first, one UID range at a time, until the reader has
+ * what it needs, the deadline passes or the folder is done. A server that
+ * reads every message for a search then still answers within the deadline.
+ * Each range's matches go to the reader, newest first, with the size of the
+ * next range and the UID it starts at, before that range is searched, so a later range that outlasts
+ * the page can't take them with it. Each range after the first is sized to
+ * finish by the deadline at the pace of the one before, and grows no larger
+ * than maxSpan UIDs. A server can answer for recent mail far faster than for
+ * older mail, so that pace is only a guess. With raceDeadline, a range still
+ * running at the deadline is abandoned, and the caller must close the
+ * connection; the next page searches from the abandoned range in smaller
+ * ranges. With openTop, topUid is the folder's highest UID as of when the
+ * connection opened it, and the first range also covers mail delivered since.
  */
 async function searchWindows(
   client: ImapFlow,
   searches: SearchObject[],
   folder: { topUid: number; openTop: boolean; maxSpan: number; byFetch: FetchAnswers },
   time: { deadlineAt: number; raceDeadline: boolean; firstRangeMs: number },
-  wanted: number,
+  read: (uids: number[], span: number, nextUpper: number) => Promise<boolean>,
   firstSpan: number,
   signal?: AbortSignal,
 ): Promise<SearchWindows> {
-  const uids: number[] = [];
   let span = firstSpan;
   let upper = folder.topUid;
   let open = folder.openTop;
@@ -764,13 +767,11 @@ async function searchWindows(
           : matchingUids(client, ranged, folder.byFetch),
       );
       if (answer === undefined) {
-        const highest = uids.reduce((max, uid) => Math.max(max, uid), 0);
         // A range cut off as it started says nothing about the server's pace.
         const slow = Date.now() - started >= SEARCH_WINDOW_TARGET_MS;
         return {
-          uids: [],
           span: slow ? Math.max(SEARCH_WINDOW_MIN_UIDS, Math.floor(span / 4)) : span,
-          ...(highest ? { upperUid: highest, unfetched: true } : open ? {} : { upperUid: upper }),
+          ...(open ? {} : { upperUid: upper }),
           abandoned: true,
           stuck: !finished && span <= SEARCH_WINDOW_MIN_UIDS && Date.now() - started >= time.firstRangeMs,
         };
@@ -784,29 +785,35 @@ async function searchWindows(
         break;
       }
     }
-    // A range can match more UIDs than a spread argument list allows.
-    for (const uid of matches ?? []) uids.push(uid);
     finished += 1;
-    upper = lower - 1;
-    open = false;
-    if (upper < 1) break;
-    const now = Date.now();
-    const elapsed = now - started;
+    // The search's own time, before the reader's, sets the pace.
+    const elapsed = Date.now() - started;
     const msPerUid = elapsed / span;
     if (criteriaSkipped) {
       // Keep the span, so the first range that matches the dates doesn't search more than the server has
       // been seen to answer in time.
     } else if (elapsed < SEARCH_WINDOW_TARGET_MS / 4) span = Math.min(folder.maxSpan, span * 4);
     else if (elapsed > SEARCH_WINDOW_TARGET_MS) span = Math.max(SEARCH_WINDOW_MIN_UIDS, Math.floor(span / 2));
-    if (uids.length >= wanted) return { uids, span, upperUid: upper };
-    if (now >= time.deadlineAt) return { uids, span, upperUid: upper, timedOut: true };
+    upper = lower - 1;
+    open = false;
+    const done = matches?.length
+      ? await read(
+          matches.sort((a, b) => b - a),
+          span,
+          upper,
+        )
+      : false;
+    if (done) return { span };
+    if (upper < 1) break;
+    const now = Date.now();
+    if (now >= time.deadlineAt) return { span, upperUid: upper, timedOut: true };
     if (msPerUid > 0) {
       const fits = Math.floor(((time.deadlineAt - now) * SEARCH_WINDOW_TIME_SHARE) / msPerUid);
-      if (fits < SEARCH_WINDOW_MIN_UIDS) return { uids, span, upperUid: upper, timedOut: true };
+      if (fits < SEARCH_WINDOW_MIN_UIDS) return { span, upperUid: upper, timedOut: true };
       span = Math.min(span, fits);
     }
   }
-  return { uids, span };
+  return { span };
 }
 
 /**
@@ -1908,8 +1915,6 @@ export class ImapProvider implements EmailProvider {
             ) {
               throw new EmailError('invalid_request', 'The mailbox changed after this IMAP page token was issued.');
             }
-            let found: number[] | undefined;
-            let unsearched: { upperUid: number; reason?: 'scan_limit' | 'time_limit' } | undefined;
             // Set when the folder is searched in UID ranges, so its next page starts at this page's pace.
             let span: number | undefined;
             const resumeAt = (uid: number): Cursor => ({
@@ -1948,160 +1953,178 @@ export class ImapProvider implements EmailProvider {
             // folder does once this page has finished a folder, and returns what the
             // page has. The dedicated search connection is closed afterwards.
             const searchDeadlineAt = searchClient && foldersScanned > 0 ? page?.softDeadlineAt : undefined;
-            if (windowed && page?.softDeadlineAt !== undefined && typeof mailbox?.uidNext === 'number') {
-              const resumed = folderIndex === cursor.folder ? cursor : undefined;
-              // A folder this small was one search before, so its ranges may grow to cover all of
-              // it. Deleted mail can leave its few messages spread over many UIDs.
-              const maxSpan = mailbox.exists > SEARCH_WINDOW_UIDS ? SEARCH_WINDOW_MAX_UIDS : Infinity;
-              const windows = await searchWindows(
-                client,
-                searches,
-                {
-                  topUid: upperUid ?? mailbox.uidNext - 1,
-                  // An open connection learns of new mail but not of its UIDs.
-                  openTop: upperUid === undefined,
-                  maxSpan,
-                  byFetch,
-                },
-                {
-                  deadlineAt: page.softDeadlineAt,
-                  raceDeadline: searchClient !== undefined,
-                  firstRangeMs: foldersScanned === 0 ? SEARCH_FIRST_WINDOW_MS : 0,
-                },
-                // The page before found matches it couldn't fetch. This one returns at its first
-                // match, so it fetches before another range can stop it and its token moves on.
-                resumed?.retry ? 1 : localFilter ? 1_000 - inspectedCandidates : pageSize - items.length + 1,
-                resumed?.span === undefined
-                  ? firstSpan
-                  : Math.min(maxSpan, Math.max(SEARCH_WINDOW_MIN_UIDS, resumed.span)),
-                page.signal,
-              );
-              span = windows.span;
-              if (windows.abandoned) {
-                // The smallest range had as long as any page gives it, so a next page would do no better.
-                if (windows.stuck && foldersScanned === 0) throw searchTimeout();
-                nextCursor =
-                  windows.upperUid === undefined
-                    ? { v: 3, hash, folder: folderIndex, span }
-                    : { ...resumeAt(windows.upperUid), ...(windows.unfetched ? { retry: true } : {}) };
-                incompleteReason = 'time_limit';
-                return;
-              }
-              found = windows.uids;
-              if (windows.upperUid !== undefined) {
-                unsearched = {
-                  upperUid: windows.upperUid,
-                  // A page that stopped at its first match to fetch it stopped for the page before's time limit.
-                  reason: windows.timedOut || resumed?.retry ? 'time_limit' : localFilter ? 'scan_limit' : undefined,
-                };
-              }
-            }
-            for (const search of found === undefined ? searches : []) {
-              page?.signal?.throwIfAborted();
-              const narrowedSearch = narrowed(search, found);
-              const matches = await searchStep(async () =>
-                searchDeadlineAt === undefined
-                  ? matchingUids(client, narrowedSearch, byFetch)
-                  : searchUntil(client, narrowedSearch, searchDeadlineAt, byFetch),
-              );
-              if (matches === undefined) {
-                nextCursor = { v: 3, hash, folder: folderIndex };
-                incompleteReason = 'time_limit';
-                return;
-              }
-              if (found === undefined) {
-                found = matches;
-              } else {
-                const matched = new Set(matches);
-                found = found.filter((uid) => matched.has(uid));
-              }
-              if (!found.length) break;
-            }
-            const uids = (found ?? []).sort((a, b) => b - a).filter((uid) => upperUid === undefined || uid <= upperUid);
             // Fetch candidates in batches with one UID FETCH each, and look up and save
             // their stored locations once per batch, instead of a round trip per message.
-            let batch = new Map<number, FetchMessageObject>();
-            let stored: Map<number, ImapMessageLocation | null> | undefined;
-            let batchEnd = 0;
             let msPerCandidate: number | undefined;
             const pendingSaves: ImapMessageLocation[] = [];
             // Search context reads each message, so check the deadline per message for it.
-            // Otherwise only a new batch costs a round trip. Previews alone are read for
-            // the whole page at the end.
+            // Otherwise only a new batch costs a round trip. Previews are read once the
+            // candidates given are.
             const perMessageReads = Boolean(page?.includeSearchContext && query.text);
-            const previews: { message: Message; fetched: FetchMessageObject }[] = [];
-            candidates: for (let index = 0; index < uids.length; index++) {
-              const uid = uids[index]!;
-              page?.signal?.throwIfAborted();
-              // A page reads at least one candidate, so a search that used up the
-              // soft deadline still moves the next page forward.
+            /**
+             * Read candidates, newest first, into the page. Returns true once the page has set
+             * where the next one starts: it is full, out of time or at the scan limit. nextUpper is
+             * where the next page starts if the page reaches the scan limit at the last candidate.
+             */
+            const readCandidates = async (candidates: number[], nextUpper?: number): Promise<boolean> => {
+              const uids = candidates.filter((uid) => upperUid === undefined || uid <= upperUid);
+              let batch = new Map<number, FetchMessageObject>();
+              let stored: Map<number, ImapMessageLocation | null> | undefined;
+              let batchEnd = 0;
+              const previews: { message: Message; fetched: FetchMessageObject }[] = [];
+              candidates: for (let index = 0; index < uids.length; index++) {
+                const uid = uids[index]!;
+                page?.signal?.throwIfAborted();
+                // A page reads at least one candidate, so a search that used up the
+                // soft deadline still moves the next page forward.
+                if (
+                  (index >= batchEnd || perMessageReads) &&
+                  (index > 0 || items.length > 0) &&
+                  page?.softDeadlineAt !== undefined &&
+                  Date.now() >= page.softDeadlineAt
+                ) {
+                  nextCursor = resumeAt(uid);
+                  incompleteReason = 'time_limit';
+                  break candidates;
+                }
+                if (inspectedCandidates >= 1_000) {
+                  nextCursor = resumeAt(uid);
+                  incompleteReason = 'scan_limit';
+                  break candidates;
+                }
+                if (index >= batchEnd) {
+                  // Without local filters every fetched message joins the page, so fetch
+                  // what the page still needs plus one to tell whether more remain. Past
+                  // the soft deadline, the one candidate this page must read is enough.
+                  const left = page?.softDeadlineAt === undefined ? Infinity : page.softDeadlineAt - Date.now();
+                  const fitsInTime =
+                    left === Infinity
+                      ? Infinity
+                      : msPerCandidate === undefined
+                        ? DEADLINE_FIRST_FETCH_BATCH
+                        : Math.max(1, Math.floor(left / msPerCandidate));
+                  const needed = localFilter ? FILTERED_FETCH_BATCH : pageSize - items.length + 1;
+                  const wanted = left <= 0 ? 1 : Math.min(needed, fitsInTime);
+                  batchEnd = index + Math.min(wanted, 1_000 - inspectedCandidates, uids.length - index);
+                  const batchUids = uids.slice(index, batchEnd);
+                  const fetchStarted = Date.now();
+                  batch = await this.fetchBatch(client, batchUids);
+                  msPerCandidate = Math.max(0, Date.now() - fetchStarted) / batchUids.length;
+                  stored = await this.findStoredLocations(path, uidValidity, [...batch.keys()]);
+                }
+                inspectedCandidates += 1;
+                const fetched = batch.get(uid);
+                if (!fetched) continue;
+                const hasAttachment = inspectStructure(fetched.bodyStructure).attachments.some(
+                  (attachment) => attachment.disposition !== 'inline',
+                );
+                if (query.hasAttachment !== undefined && hasAttachment !== query.hasAttachment) continue;
+                const receivedAt = isoDate(fetched.internalDate ?? fetched.envelope?.date);
+                if (query.after && receivedAt < `${query.after}T00:00:00.000Z`) continue;
+                if (query.before && receivedAt >= `${query.before}T00:00:00.000Z`) continue;
+                if (items.length === pageSize) {
+                  nextCursor = resumeAt(uid);
+                  break candidates;
+                }
+                const message = await this.toMessage(client, path, uidValidity, fetched, {
+                  snippet: page?.includeSnippet === true && perMessageReads,
+                  snippetDiagnostics: diagnostics,
+                  ...(page?.includeSearchContext && query.text
+                    ? { searchContextText: query.text, searchContextDiagnostics: diagnostics }
+                    : {}),
+                  signal: page?.signal,
+                  ...(stored ? { existing: stored.get(uid) ?? null } : {}),
+                  pendingSaves,
+                });
+                items.push(message);
+                if (page?.includeSnippet === true && !perMessageReads) previews.push({ message, fetched });
+              }
+              // A page that read its last candidate at the scan limit starts the next one below them.
               if (
-                (index >= batchEnd || perMessageReads) &&
-                (index > 0 || items.length > 0) &&
-                page?.softDeadlineAt !== undefined &&
-                Date.now() >= page.softDeadlineAt
+                nextCursor === undefined &&
+                inspectedCandidates >= 1_000 &&
+                nextUpper !== undefined &&
+                nextUpper >= 1
               ) {
-                nextCursor = resumeAt(uid);
-                incompleteReason = 'time_limit';
-                break candidates;
-              }
-              if (inspectedCandidates >= 1_000) {
-                nextCursor = resumeAt(uid);
+                nextCursor = resumeAt(nextUpper);
                 incompleteReason = 'scan_limit';
-                break candidates;
               }
-              if (index >= batchEnd) {
-                // Without local filters every fetched message joins the page, so fetch
-                // what the page still needs plus one to tell whether more remain. Past
-                // the soft deadline, the one candidate this page must read is enough.
-                const left = page?.softDeadlineAt === undefined ? Infinity : page.softDeadlineAt - Date.now();
-                const fitsInTime =
-                  left === Infinity
-                    ? Infinity
-                    : msPerCandidate === undefined
-                      ? DEADLINE_FIRST_FETCH_BATCH
-                      : Math.max(1, Math.floor(left / msPerCandidate));
-                const needed = localFilter ? FILTERED_FETCH_BATCH : pageSize - items.length + 1;
-                const wanted = left <= 0 ? 1 : Math.min(needed, fitsInTime);
-                batchEnd = index + Math.min(wanted, 1_000 - inspectedCandidates, uids.length - index);
-                const batchUids = uids.slice(index, batchEnd);
-                const fetchStarted = Date.now();
-                batch = await this.fetchBatch(client, batchUids);
-                msPerCandidate = Math.max(0, Date.now() - fetchStarted) / batchUids.length;
-                stored = await this.findStoredLocations(path, uidValidity, [...batch.keys()]);
+              await this.addSnippets(client, previews, diagnostics, page?.signal, page?.softDeadlineAt);
+              return nextCursor !== undefined;
+            };
+            // Search the folder, reading each search's matches as they come in.
+            const searchFolder = async (): Promise<void> => {
+              if (windowed && page?.softDeadlineAt !== undefined && typeof mailbox?.uidNext === 'number') {
+                const resumed = folderIndex === cursor.folder ? cursor : undefined;
+                // A folder this small was one search before, so its ranges may grow to cover all of
+                // it. Deleted mail can leave its few messages spread over many UIDs.
+                const maxSpan = mailbox.exists > SEARCH_WINDOW_UIDS ? SEARCH_WINDOW_MAX_UIDS : Infinity;
+                const windows = await searchWindows(
+                  client,
+                  searches,
+                  {
+                    topUid: upperUid ?? mailbox.uidNext - 1,
+                    // An open connection learns of new mail but not of its UIDs.
+                    openTop: upperUid === undefined,
+                    maxSpan,
+                    byFetch,
+                  },
+                  {
+                    deadlineAt: page.softDeadlineAt,
+                    raceDeadline: searchClient !== undefined,
+                    firstRangeMs: foldersScanned === 0 ? SEARCH_FIRST_WINDOW_MS : 0,
+                  },
+                  // A page that stops while reading starts the next one at this page's pace.
+                  (matches, current, nextUpper) => {
+                    span = current;
+                    return readCandidates(matches, nextUpper);
+                  },
+                  resumed?.span === undefined
+                    ? firstSpan
+                    : Math.min(maxSpan, Math.max(SEARCH_WINDOW_MIN_UIDS, resumed.span)),
+                  page.signal,
+                );
+                span = windows.span;
+                if (windows.abandoned) {
+                  // The smallest range had as long as any page gives it, so a next page would do no better.
+                  if (windows.stuck && foldersScanned === 0) throw searchTimeout();
+                  // The matches of the ranges before are already on the page.
+                  nextCursor =
+                    windows.upperUid === undefined
+                      ? { v: 3, hash, folder: folderIndex, span }
+                      : resumeAt(windows.upperUid);
+                  incompleteReason = 'time_limit';
+                } else if (windows.timedOut && windows.upperUid !== undefined) {
+                  nextCursor = resumeAt(windows.upperUid);
+                  incompleteReason = 'time_limit';
+                }
+                return;
               }
-              inspectedCandidates += 1;
-              const fetched = batch.get(uid);
-              if (!fetched) continue;
-              const hasAttachment = inspectStructure(fetched.bodyStructure).attachments.some(
-                (attachment) => attachment.disposition !== 'inline',
-              );
-              if (query.hasAttachment !== undefined && hasAttachment !== query.hasAttachment) continue;
-              const receivedAt = isoDate(fetched.internalDate ?? fetched.envelope?.date);
-              if (query.after && receivedAt < `${query.after}T00:00:00.000Z`) continue;
-              if (query.before && receivedAt >= `${query.before}T00:00:00.000Z`) continue;
-              if (items.length === pageSize) {
-                nextCursor = resumeAt(uid);
-                break candidates;
+              let found: number[] | undefined;
+              for (const search of searches) {
+                page?.signal?.throwIfAborted();
+                const narrowedSearch = narrowed(search, found);
+                const matches = await searchStep(async () =>
+                  searchDeadlineAt === undefined
+                    ? matchingUids(client, narrowedSearch, byFetch)
+                    : searchUntil(client, narrowedSearch, searchDeadlineAt, byFetch),
+                );
+                if (matches === undefined) {
+                  nextCursor = { v: 3, hash, folder: folderIndex };
+                  incompleteReason = 'time_limit';
+                  return;
+                }
+                if (found === undefined) {
+                  found = matches;
+                } else {
+                  const matched = new Set(matches);
+                  found = found.filter((uid) => matched.has(uid));
+                }
+                if (!found.length) break;
               }
-              const message = await this.toMessage(client, path, uidValidity, fetched, {
-                snippet: page?.includeSnippet === true && perMessageReads,
-                snippetDiagnostics: diagnostics,
-                ...(page?.includeSearchContext && query.text
-                  ? { searchContextText: query.text, searchContextDiagnostics: diagnostics }
-                  : {}),
-                signal: page?.signal,
-                ...(stored ? { existing: stored.get(uid) ?? null } : {}),
-                pendingSaves,
-              });
-              items.push(message);
-              if (page?.includeSnippet === true && !perMessageReads) previews.push({ message, fetched });
-            }
-            if (!nextCursor && unsearched) {
-              nextCursor = resumeAt(unsearched.upperUid);
-              incompleteReason = unsearched.reason;
-            }
-            await this.addSnippets(client, previews, diagnostics, page?.signal, page?.softDeadlineAt);
+              await readCandidates((found ?? []).sort((a, b) => b - a));
+            };
+            await searchFolder();
             await this.saveLocations(pendingSaves);
           },
           searchClient,
