@@ -151,6 +151,66 @@ const gated = [
   "gh api repos/o/r/pulls -f title=x -f body='Set GH_HOST=ghe to use it'",
   'bash -c \'gh api repos/o/r/pulls -f title=x -f body="Set GH_HOST=ghe"\'',
   'gh api repos/alias/r/pulls -f title=x',
+  // A backslash at the end of a line joins it to the next.
+  'gh pr \\\n  create --fill',
+  'gh \\\n  api repos/o/r/pulls -f title=x',
+  // -R, --repo and GH_REPO that name the checkout's own repository.
+  'gh pr create -R o/r --fill',
+  'gh -R o/r pr create --fill',
+  'gh pr create --fill --repo https://github.com/o/r',
+  'GH_REPO=o/r gh pr create --fill',
+  "bash -c 'env FOO=1 gh pr create --fill -B main -H b -R o/r'",
+  'gh pr view 1 -R other/repo; gh pr create --fill',
+  // Wrapper options that don't change directory.
+  'env FOO=1 gh pr create --fill',
+  'sudo -u me gh api repos/o/r/pulls -f title=x',
+  'sudo -C 3 gh pr create --fill',
+  // A mutation whose field name comes from the shell.
+  'OP=createPullRequest; gh api graphql -f query="mutation { $OP(input: {}) { clientMutationId } }"',
+  'gh api graphql -f query="mutation { pr: $OP(input: {}) { clientMutationId } }"',
+  'gh pr cre\\\nate --fill',
+  'gh -Ro/r pr create --fill',
+  'gh pr create --fill -R "o/r"',
+  'GH_REPO=o/r; gh pr create --fill',
+  'export GH_REPO=o/r; gh pr create --fill',
+  'GH_HOST=github.com; gh pr create --fill',
+  // GH_REPO, -R or a flag-like value that belongs to something else.
+  'GH_REPO=other/x gh pr list; gh pr create --fill',
+  "printf '%s\\n' 'GH_HOST=ghe.corp'; gh pr create --fill",
+  'git commit -m "GH_REPO=other/x is refused" && gh pr create --fill',
+  'GH_REPO=other/x gh pr view 1; gh api repos/{owner}/{repo}/pulls -f title=x',
+  'gh pr create --title "-R other/repo" --body "-Removed the old flag"',
+  "cp -R a b; bash <<'EOF'\ngh pr create --fill\nEOF",
+  // Substitutions among the flags, and a string env runs as a command.
+  'gh pr create -H $(git branch --show-current) --fill',
+  'gh pr create --body-file <(echo hi) --fill',
+  'env -S "gh pr create --fill"',
+  'env --split-string="gh api repos/o/r/pulls -f title=x"',
+  // The word mutation itself from the shell, and a bracket in a comment.
+  'M=mutation; gh api graphql -f query=" $M { $OP(input: {}) { clientMutationId } }"',
+  'gh api graphql -f query="m${U}tation { $OP(input: {}) { id } }"',
+  'gh api graphql -f query="mutation { # (\n $OP(input: {}) { clientMutationId } }"',
+  // A quoted or escaped word is still the same call.
+  '"gh" pr create --fill',
+  'gh pr "create" --fill',
+  'nohup env -S "gh pr create --fill"',
+  // A prefix that clears GH_REPO, and letters after a flag that takes a value.
+  'GH_REPO= gh pr create --fill',
+  'GH_REPO=o/r bash -c "gh pr create --fill"',
+  'gh pr create -tRelease --fill',
+  'gh pr create -dR o/r --fill',
+  'gh pr create --title "$TITLE" --body "$(cat notes.md)"',
+  'gh api graphql -f operationName=Y -f query="query X { viewer { login } } $M Y { $OP(input: {}) { clientMutationId } }"',
+  // Redirections, which the shell takes out before gh reads its words.
+  'gh pr create --fill > "$LOG"',
+  'gh pr create --title x --body-file - <<< "$BODY"',
+  'gh 2>/dev/null pr create --fill',
+  'gh pr create --title="$TITLE" --body="$BODY"',
+  // Other spellings of the checkout's own repository; -R wins over GH_REPO.
+  'gh pr create --fill -R https://github.com/o/r/',
+  'gh pr create --fill --repo git@github.com:o/r.git',
+  'GH_REPO=other/x gh pr create -R o/r --fill',
+  'bash <<< "gh pr create --fill"',
 ];
 const reads = [
   'gh api repos/o/r/pulls',
@@ -190,6 +250,20 @@ const reads = [
   // A heredoc closed by `EOF)` still ends there.
   'gh api repos/o/r/issues/1/comments -f body="$(cat <<EOF\ntext\nEOF)"',
   'gh api user\nx=$(cat <<EOF\nbody\nEOF)',
+  'gh pr view 12 -R other/repo',
+  'gh api \\\n  repos/o/r/issues/1/comments -f body=x',
+  // GraphQL's own variables, and shell values inside arguments or a query.
+  "gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' -F id=$ID",
+  'gh api graphql -f query="mutation { resolveReviewThread(input: {threadId: \\"$THREAD\\"}) { thread { isResolved } } }"',
+  'gh api graphql -f query="{ repository(owner: \\"o\\", name: \\"r\\") { $FIELDS } }"',
+  'timeout 60 git commit -m "gh pr create notes"',
+  'env FOO=1 gh api -XPOST repos/o/r/issues/1/comments -f body=x',
+  '"gh" pr view 12',
+  'env -S "gh pr view 12"',
+  'gh api graphql -f query="query { repository(owner: \\"o\\", name: \\"r\\") { $FIELDS } }"',
+  // A long run of flags after a gh word must not slow the hook down.
+  'rg -n token ~/.config/gh --hidden --no-ignore --files-with-matches --sort-files --max-depth=3 --type-not=lock --context=2 --line-number --with-filename',
+  'bash <<< "echo hi"',
 ];
 // Refused even after a review: they go somewhere the review doesn't cover.
 const refused = [
@@ -208,6 +282,80 @@ const refused = [
   'bash -c "GH_REPO=other/x gh api repos/{owner}/{repo}/pulls -f title=x"',
   'echo "$(GH_REPO=other/x gh api repos/{owner}/{repo}/pulls -f title=x)"',
   "bash -c 'GH_HOST=ghe.corp gh api repos/o/r/pulls -f title=x'",
+  // `gh pr create` sent to a repository the checkout's remotes don't name,
+  // or to one the hook can't read.
+  'gh pr create -R other/repo --fill',
+  'gh -R other/repo pr create --fill',
+  'gh pr create --fill \\\n  --repo other/repo',
+  'GH_REPO=other/repo gh pr create --fill',
+  'gh pr create -R "$REPO" --fill',
+  'gh pr create -R ghe.corp/o/r --fill',
+  'GH_HOST=ghe.corp gh pr create --fill',
+  "bash <<'EOF'\ngh pr create -R other/repo --fill\nEOF",
+  "echo 'gh pr create -R other/repo --fill' | bash",
+  // A wrapper that runs gh in another directory.
+  'env -C /tmp gh pr create --fill',
+  'env -i --chdir=/tmp gh api repos/{owner}/{repo}/pulls -f title=x',
+  'sudo -u me -D /tmp gh pr create --fill',
+  "bash -c '/usr/bin/env -C /tmp gh pr create --fill'",
+  'env - -C /tmp gh pr create --fill',
+  "env 'FOO=a b' -C /tmp gh pr create --fill",
+  // -R read past a line break, a substitution, other flags or quotes.
+  'gh pr cre\\\nate --fill -R other/repo',
+  'gh -Rother/repo pr create --fill',
+  'gh pr create -H $(git branch --show-current) -R other/repo --fill',
+  'gh pr create --body-file <(echo hi) -R other/repo',
+  'gh pr create -t x -b y -R other/repo',
+  'gh pr create --fill -R "other/repo"',
+  'export GH_REPO=other/x; gh pr create --fill',
+  'if true; then declare -x GH_REPO=other/x; fi; gh pr create --fill',
+  'env GH_REPO=other/x ./open-pr.sh; gh pr create --fill',
+  'env -S "gh pr create -R other/repo --fill"',
+  // What a shell or `env -S` script inherits from the command that runs it.
+  'GH_REPO=other/x bash -c "gh api repos/{owner}/{repo}/pulls -f title=x"',
+  'GH_HOST=ghe.corp bash -c "gh api repos/o/r/pulls -f title=x"',
+  // The last word is the script's name, not a gh call.
+  "GH_HOST=ghe.corp bash -c 'gh api repos/o/r/pulls -f title=x' gh",
+  "GH_REPO=other/x bash -c 'gh pr create --fill' gh",
+  'env GH_REPO=other/x sh -c "gh pr create --fill"',
+  'env GH_REPO=other/x -S "gh pr create --fill"',
+  'env -C /tmp bash -c "gh pr create --fill"',
+  'sudo -D /tmp sh -c "gh api repos/{owner}/{repo}/pulls -f title=x"',
+  'env -C /tmp -S "gh pr create --fill"',
+  'env -S "gh pr create --fill" -R other/x',
+  'gh pr create -RxRo/r --fill',
+  'gh pr create -dR other/repo --fill',
+  // Flags the hook can't see.
+  "FLAGS='--repo other/x'; gh pr create $FLAGS --fill",
+  'args=(-R other/x); gh pr create "${args[@]}" --fill',
+  'echo -R other/x | xargs gh pr create --fill',
+  'GH_REPO+=other/x gh pr create --fill',
+  'command export GH_HOST=ghe.corp; gh api repos/o/r/pulls -f title=x',
+  'open_pr() { gh pr create --fill; }; GH_REPO=other/x open_pr',
+  'gh pr 2>&1 create -R other/x --fill',
+  'gh pr create --fill &> "$OUT" -R other/x',
+  'gh pr create {-R,other/x} --fill',
+  "bash <<< 'gh pr create -R other/x --fill'",
+  "bash <<'EOF'\nFLAGS='--repo other/x'\ngh pr create $FLAGS --fill\nEOF",
+];
+
+// After a review: a command, the environment it runs with, and whether the
+// hook still refuses it.
+const withEnvironment: [string, Record<string, string>, boolean][] = [
+  ['gh api repos/{owner}/{repo}/pulls -f title=x', { GH_REPO: 'other/x' }, true],
+  [gated[1], { GH_HOST: 'ghe.corp.example' }, true],
+  [gated[1], { GH_HOST: 'github.com' }, false],
+  [gated[0], { GH_REPO: 'other/x' }, true],
+  [gated[0], { GH_REPO: 'o/r' }, false],
+  [gated[0], { GH_HOST: 'ghe.corp.example' }, true],
+  // A prefix on the call itself replaces the environment's value; one on
+  // another command doesn't.
+  ['GH_REPO=o/r gh pr create --fill', { GH_REPO: 'other/x' }, false],
+  ['GH_REPO=o/r gh pr view 1; gh pr create --fill', { GH_REPO: 'other/x' }, true],
+  ['GH_REPO=o/r env true; gh pr create --fill', { GH_REPO: 'other/x' }, true],
+  ['gh api repos/{owner}/{repo}/pulls -f title=x', { GH_REPO: 'o/r' }, false],
+  ['GH_REPO= gh pr create --fill', { GH_REPO: 'other/x' }, false],
+  ['gh pr create -R o/r --fill', { GH_REPO: 'other/x' }, false],
 ];
 
 test('blocks opening a pull request, by CLI or REST, before a review', { timeout: 120_000 }, async () => {
@@ -219,12 +367,8 @@ test('allows opening one over REST once the review is recorded', { timeout: 120_
   execFileSync('node', [hook, '--mark', repo]);
   await expectDecisions(gated, false);
   await expectDecisions(refused, true);
-  expect(
-    await denied('gh api repos/{owner}/{repo}/pulls -f title=x', { GH_REPO: 'other/x' }),
-    'GH_REPO in the environment',
-  ).toBe(true);
-  expect(await denied(gated[1], { GH_HOST: 'ghe.corp.example' }), 'GH_HOST in the environment').toBe(true);
-  expect(await denied(gated[1], { GH_HOST: 'github.com' }), 'GH_HOST set to github.com').toBe(false);
+  for (const [command, env, refuses] of withEnvironment)
+    expect(await denied(command, env), `${command} with ${JSON.stringify(env)}`).toBe(refuses);
   writeFileSync(join(repo, 'file.txt'), 'two\n');
   expect(await denied(gated[1]), 'an edit after the review blocks it again').toBe(true);
 });
