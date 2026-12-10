@@ -462,9 +462,12 @@ function ghApiCalls(text, depth = 0, context = newContext()) {
         context.creates.push({ repos, ...setting(at) });
       }
     }
-    // A script that the word at `at` runs starts where its command does.
+    // A script that the word at `at` runs gets what its command sets, even
+    // when a later word, such as the script's own name, reads `gh`.
     const inherit = (at) => {
-      if (setting(at).moved) context.moved = true;
+      const outer = setting(at);
+      for (const [name, value] of Object.entries(outer.env)) context.assigned[name].push(value);
+      if (outer.moved) context.moved = true;
     };
     // Reads the gh call or shell script at `words[at]`.
     const read = (at) => {

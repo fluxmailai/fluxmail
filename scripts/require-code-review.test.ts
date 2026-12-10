@@ -310,6 +310,9 @@ const refused = [
   // What a shell or `env -S` script inherits from the command that runs it.
   'GH_REPO=other/x bash -c "gh api repos/{owner}/{repo}/pulls -f title=x"',
   'GH_HOST=ghe.corp bash -c "gh api repos/o/r/pulls -f title=x"',
+  // The last word is the script's name, not a gh call.
+  "GH_HOST=ghe.corp bash -c 'gh api repos/o/r/pulls -f title=x' gh",
+  "GH_REPO=other/x bash -c 'gh pr create --fill' gh",
   'env GH_REPO=other/x sh -c "gh pr create --fill"',
   'env GH_REPO=other/x -S "gh pr create --fill"',
   'env -C /tmp bash -c "gh pr create --fill"',
