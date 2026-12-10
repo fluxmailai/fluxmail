@@ -382,7 +382,8 @@ const newContext = () => ({
   inners: [],
   // Each `gh pr create` or `gh stack submit`.
   creates: [],
-  // GH_REPO and GH_HOST values set for the commands that follow.
+  // GH_REPO and GH_HOST values set anywhere in the command line, outside a
+  // gh call's own command.
   assigned: { GH_REPO: [], GH_HOST: [] },
   // Whether a wrapper such as `env -C` runs a nested script elsewhere.
   moved: false,
@@ -504,8 +505,9 @@ function ghApiCalls(text, depth = 0, context = newContext()) {
 // as in "mutation { $OP(input: ...) }", so the hook can't tell what it runs.
 // GraphQL's own variables and argument values sit inside parentheses, and
 // quoted values inside strings, so only a `$` or backtick outside both
-// counts. Inside the braces of a document that is plainly a query, one can
-// only add fields to read.
+// counts. One inside the braces of a document that is plainly a query is
+// read as a field of that query. A value that closes the braces and starts
+// a mutation is not caught.
 function namesFieldFromShell(query) {
   const code = query.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#[^\n]*/g, '');
   const reads = /^\s*(?:query\b|\{)/.test(code) && !/\bmutation\b/i.test(code);
@@ -814,7 +816,7 @@ function runHook() {
       return;
     }
     const hosts = read ? opens.flatMap((call) => set(call, 'GH_HOST')) : ambient('GH_HOST');
-    if (hosts.some((host) => host && host !== 'github.com')) {
+    if (hosts.some((host) => host !== 'github.com')) {
       deny(
         'Pull request blocked: GH_HOST points gh at another host, so the review gate could not tell where this pull request goes. Leave GH_HOST unset.',
       );
