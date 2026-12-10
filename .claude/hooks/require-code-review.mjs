@@ -88,6 +88,8 @@ const API_LONG_VALUE = new Set([
 ]);
 const isGh = (word) => /(^|\/)gh$/.test(word);
 const baseName = (word) => word.split('/').at(-1);
+// Commands whose NAME=value words set a variable.
+const DECLARES = new Set(['export', 'declare', 'typeset', 'readonly', 'local', 'env']);
 // `+=` appends to a value the hook can't see, so it keeps the operator and
 // names no repository or host.
 const GH_VARIABLE = /^(GH_REPO|GH_HOST)(?:=|(?=\+=))([\s\S]*)$/;
@@ -416,14 +418,19 @@ function ghApiCalls(text, depth = 0, context = newContext()) {
       else if (KEYWORDS.has(words[i]) || /^[A-Za-z_]\w*\+?=/.test(words[i] ?? '')) i++;
       else break;
     }
-    // A GH_REPO or GH_HOST in a command that runs no gh itself may reach a
-    // later one: set alone or with `export`, or passed to a function or a
-    // script that runs gh.
-    if (!words.some(isGh))
-      for (const word of words) {
+    // A GH_REPO or GH_HOST set in a command that runs no gh itself may reach
+    // a later one: set alone or with `export`, or as a prefix of a function
+    // or script that runs gh. Other words, such as text to print, set
+    // nothing.
+    if (!words.some(isGh)) {
+      let command = i;
+      while (words[command] === 'command' || words[command] === 'builtin') command++;
+      const sets = DECLARES.has(baseName(words[command] ?? '')) ? words : words.slice(0, i);
+      for (const word of sets) {
         const [, name, value] = word.match(GH_VARIABLE) ?? [];
         if (name) context.assigned[name].push(value);
       }
+    }
     if (i >= words.length) continue;
     // How the gh word at `at` runs: the variables its own command sets, as a
     // prefix or through env, and whether `env -C` or `sudo -D` moves it.

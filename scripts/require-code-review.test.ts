@@ -176,6 +176,8 @@ const gated = [
   'GH_HOST=github.com; gh pr create --fill',
   // GH_REPO, -R or a flag-like value that belongs to something else.
   'GH_REPO=other/x gh pr list; gh pr create --fill',
+  "printf '%s\\n' 'GH_HOST=ghe.corp'; gh pr create --fill",
+  'git commit -m "GH_REPO=other/x is refused" && gh pr create --fill',
   'GH_REPO=other/x gh pr view 1; gh api repos/{owner}/{repo}/pulls -f title=x',
   'gh pr create --title "-R other/repo" --body "-Removed the old flag"',
   "cp -R a b; bash <<'EOF'\ngh pr create --fill\nEOF",
@@ -306,6 +308,8 @@ const refused = [
   'gh pr create -t x -b y -R other/repo',
   'gh pr create --fill -R "other/repo"',
   'export GH_REPO=other/x; gh pr create --fill',
+  'if true; then declare -x GH_REPO=other/x; fi; gh pr create --fill',
+  'env GH_REPO=other/x ./open-pr.sh; gh pr create --fill',
   'env -S "gh pr create -R other/repo --fill"',
   // What a shell or `env -S` script inherits from the command that runs it.
   'GH_REPO=other/x bash -c "gh api repos/{owner}/{repo}/pulls -f title=x"',
