@@ -1393,6 +1393,45 @@ describe('typed MCP responses', () => {
     expect(JSON.stringify(result.content)).not.toContain('private database password');
   });
 
+  it('tells the agent not to retry a message the mail server describes in an invalid reply', async () => {
+    const { telemetry, capture } = telemetrySpy();
+    const getMessage = vi.fn().mockRejectedValue(
+      new EmailError('provider_unavailable', 'private provider detail', undefined, {
+        provider: 'imap',
+        phase: 'fetch',
+        reason: 'message_unreadable',
+      }),
+    );
+    const client = await connectMcp({ enforceQuota: () => undefined, getMessage } as Partial<EmailService>, {
+      telemetry,
+    });
+    const result = await client.callTool({
+      name: 'get_email',
+      arguments: { accountId: 'private-account', messageId: 'private-message' },
+    });
+    expect(result.isError).toBe(true);
+    const error = JSON.parse(String(result.content.find((item) => item.type === 'text')?.text));
+    expect(error).toMatchObject({
+      error: 'provider_unavailable',
+      message: expect.stringContaining("Trying again won't help."),
+      data: { reason: 'message_unreadable' },
+    });
+    expect(JSON.stringify(result.content)).not.toContain('private provider detail');
+    expect(capture).toHaveBeenCalledWith(
+      'operation completed',
+      expect.objectContaining({
+        operation: 'get_email',
+        outcome: 'error',
+        error_code: 'provider_unavailable',
+        failure_reason: 'message_unreadable',
+      }),
+    );
+    const captured = JSON.stringify(capture.mock.calls);
+    for (const privateValue of ['private-account', 'private-message', 'private provider detail']) {
+      expect(captured).not.toContain(privateValue);
+    }
+  });
+
   it('marks partial bulk changes as errors while retaining each outcome', async () => {
     const { telemetry, capture } = telemetrySpy();
     const modify = vi.fn().mockResolvedValue({

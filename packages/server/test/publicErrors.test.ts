@@ -168,6 +168,60 @@ describe('public errors', () => {
     });
   });
 
+  it('says a retry will not help a message the mail server describes in an invalid reply', () => {
+    const result = publicError(
+      new EmailError('provider_unavailable', 'private provider detail', undefined, {
+        provider: 'imap',
+        phase: 'fetch',
+        reason: 'message_unreadable',
+      }),
+      'request_unreadable',
+    );
+    expect(result).toEqual({
+      code: 'provider_unavailable',
+      message:
+        "Fluxmail can't read this message because the mail server's reply for it is invalid. Trying again won't help. Open the message in the mail provider's own app instead.",
+      requestId: 'request_unreadable',
+      data: { reason: 'message_unreadable' },
+    });
+  });
+
+  it('says a draft was saved when only reading it back failed', () => {
+    const result = publicError(
+      new EmailError(
+        'provider_unavailable',
+        'private provider detail',
+        { draftSaved: true },
+        {
+          provider: 'imap',
+          phase: 'fetch',
+          reason: 'message_unreadable',
+        },
+      ),
+      'request_draft',
+    );
+    expect(result).toEqual({
+      code: 'provider_unavailable',
+      message:
+        "The draft was saved, but Fluxmail can't read it back because the mail server's reply for it is invalid. " +
+        "Don't save it again. Open the draft in the mail provider's own app instead.",
+      requestId: 'request_draft',
+      data: { reason: 'message_unreadable' },
+    });
+  });
+
+  it('keeps the generic message for other invalid provider responses', () => {
+    const result = publicError(
+      new EmailError('provider_unavailable', 'private provider detail', undefined, { reason: 'invalid_response' }),
+      'request_invalid',
+    );
+    expect(result).toEqual({
+      code: 'provider_unavailable',
+      message: 'The mail provider could not complete the request.',
+      requestId: 'request_invalid',
+    });
+  });
+
   it('keeps other provider messages out of public errors', () => {
     const result = publicError(new EmailError('provider_unavailable', 'private provider detail'), 'request_6');
     expect(result).toEqual({

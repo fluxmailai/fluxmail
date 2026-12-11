@@ -32,6 +32,7 @@ export const FAILURE_REASONS = [
   'request_timeout',
   'tls_version',
   'tls_untrusted',
+  'message_unreadable',
 ] as const;
 export type FailureReason = (typeof FAILURE_REASONS)[number];
 

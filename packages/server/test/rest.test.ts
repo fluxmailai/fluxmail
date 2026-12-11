@@ -670,6 +670,26 @@ describe('REST email operations', () => {
       },
     });
 
+    service.getMessage.mockRejectedValueOnce(
+      new EmailError('provider_unavailable', 'private provider detail', undefined, {
+        provider: 'imap',
+        phase: 'fetch',
+        reason: 'message_unreadable',
+      }),
+    );
+    const unreadable = await app.request('/api/v1/accounts/acct_1/messages/msg_1', { headers: auth });
+    expect(unreadable.status).toBe(503);
+    expect(unreadable.headers.get('retry-after')).toBeNull();
+    const unreadableBody = await unreadable.text();
+    expect(JSON.parse(unreadableBody)).toMatchObject({
+      error: {
+        code: 'provider_unavailable',
+        message: expect.stringContaining("Trying again won't help."),
+        data: { reason: 'message_unreadable' },
+      },
+    });
+    expect(unreadableBody).not.toContain('private provider detail');
+
     service.getMessage.mockRejectedValueOnce(new Error('database password leaked'));
     const internal = await app.request('/api/v1/accounts/acct_1/messages/msg_1', { headers: auth });
     expect(internal.status).toBe(500);

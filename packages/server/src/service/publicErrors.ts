@@ -130,8 +130,20 @@ const REQUEST_TIMEOUT_MESSAGE = 'The mail provider took too long to respond.';
 const UNTRUSTED_CERTIFICATE_MESSAGE =
   "The mail server's certificate isn't trusted. See https://fluxmail.ai/docs/troubleshooting#the-mail-servers-certificate-isnt-trusted.";
 
+const MESSAGE_UNREADABLE_MESSAGE =
+  "Fluxmail can't read this message because the mail server's reply for it is invalid. Trying again won't help. " +
+  "Open the message in the mail provider's own app instead.";
+const DRAFT_UNREADABLE_MESSAGE =
+  "The draft was saved, but Fluxmail can't read it back because the mail server's reply for it is invalid. " +
+  "Don't save it again. Open the draft in the mail provider's own app instead.";
+
 function isSearchTimeout(error: unknown): error is EmailError {
   return isEmailError(error) && error.failure?.reason === 'search_timeout';
+}
+
+/** The mail server's replies for one message can't be parsed, so every retry fails the same way. */
+function isMessageUnreadable(error: unknown): error is EmailError {
+  return isEmailError(error) && error.code === 'provider_unavailable' && error.failure?.reason === 'message_unreadable';
 }
 
 function safeMessage(error: unknown, code: string): string {
@@ -152,6 +164,8 @@ function safeMessage(error: unknown, code: string): string {
     return UNTRUSTED_CERTIFICATE_MESSAGE;
   }
   if (isSearchTimeout(error)) return error.message;
+  if (isMessageUnreadable(error))
+    return error.data?.draftSaved === true ? DRAFT_UNREADABLE_MESSAGE : MESSAGE_UNREADABLE_MESSAGE;
   return MESSAGES[code] ?? MESSAGES.internal!;
 }
 
@@ -175,6 +189,7 @@ export function publicError(
     ...(typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {}),
     ...(Array.isArray(unsupportedSearchOptions) ? { unsupportedSearchOptions } : {}),
     ...(isSearchTimeout(error) ? { reason: 'search_timeout', exhausted: false } : {}),
+    ...(isMessageUnreadable(error) ? { reason: 'message_unreadable' } : {}),
   };
   return {
     code,
