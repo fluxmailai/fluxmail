@@ -41,6 +41,8 @@ interface Mail {
   internalDate: string;
   flags: string[];
   body: string;
+  /** The sender's name as the ENVELOPE quotes it, sent as written with nothing escaped. */
+  envelopeName?: string;
   /** The whole message as the server stores it, when it is more than the headers and the body. */
   source?: string;
   /**
@@ -79,7 +81,8 @@ function fetchRow(mail: Mail, seq: number, command: string): string {
   if (upper.includes('ENVELOPE')) {
     // The Message-ID's quotes are not escaped, which IMAP doesn't allow in a quoted string.
     const messageId = mail.broken === 'envelope' ? `"${mail.messageId}"` : quoted(mail.messageId);
-    const address = `((${quoted(mail.from.name)} NIL ${quoted(mail.from.mailbox)} ${quoted(mail.from.host)}))`;
+    const name = mail.envelopeName === undefined ? quoted(mail.from.name) : `"${mail.envelopeName}"`;
+    const address = `((${name} NIL ${quoted(mail.from.mailbox)} ${quoted(mail.from.host)}))`;
     items.push(
       `ENVELOPE (${quoted(mail.date)} ${quoted(mail.subject)} ${address} ${address} ${address} ` +
         `(("Demo" NIL "demo" "example.test")) NIL NIL ${mail.inReplyTo ? quoted(mail.inReplyTo) : 'NIL'} ${messageId})`,
@@ -266,6 +269,25 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
         attachments: [],
       });
       expect(test.store.rows.get(listed.id)).toMatchObject({ messageId: '<"booking 42"@chambres.example.test>' });
+    } finally {
+      await test.close();
+    }
+  });
+
+  it.each([
+    { fault: 'one stray quote', envelopeName: 'Max "the Great' },
+    { fault: 'a backslash before the closing quote', envelopeName: 'Max\\' },
+  ])('lists every message of a batch when an ENVELOPE has $fault', async ({ envelopeName }) => {
+    const test = await startServer([mail(1), booking({ broken: undefined, envelopeName }), mail(3)]);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items.map((item) => item.subject)).toEqual([
+        'Message 3',
+        'Max from Les Chambres rouges',
+        'Message 1',
+      ]);
+      expect(page.items[1]!.from).toEqual({ name: 'Max', email: 'max@chambres.example.test' });
+      expect(page.exhausted).toBe(true);
     } finally {
       await test.close();
     }
