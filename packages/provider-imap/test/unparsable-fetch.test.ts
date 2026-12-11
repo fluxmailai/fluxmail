@@ -48,9 +48,10 @@ interface Mail {
   /**
    * What the server gets wrong for this message. `envelope` and `structure` send that item with a quote the
    * server didn't escape, as iCloud does for some messages. `row` does so for every reply but one to a fetch of
-   * the UID alone. `expunged` lists the message in searches but answers no fetch for it.
+   * the UID alone. `flags` and `date` do so in the FLAGS or the INTERNALDATE, so every reply that has that
+   * item breaks. `expunged` lists the message in searches but answers no fetch for it.
    */
-  broken?: 'envelope' | 'structure' | 'row' | 'expunged';
+  broken?: 'envelope' | 'structure' | 'row' | 'flags' | 'date' | 'expunged';
 }
 
 const literal = (value: string) => `{${Buffer.byteLength(value)}}\r\n${value}`;
@@ -76,8 +77,12 @@ function fetchRow(mail: Mail, seq: number, command: string): string {
   const upper = command.toUpperCase();
   const breakRow = mail.broken === 'row' && /FLAGS|ENVELOPE|BODY/.test(upper);
   const items = [`UID ${mail.uid}`];
-  if (upper.includes('FLAGS')) items.push(`FLAGS (${mail.flags.join(' ')})`);
-  if (upper.includes('INTERNALDATE')) items.push(`INTERNALDATE "${mail.internalDate}"`);
+  if (upper.includes('FLAGS'))
+    items.push(
+      `FLAGS (${[...mail.flags, ...(mail.broken === 'flags' ? ['"an "unescaped" keyword"'] : [])].join(' ')})`,
+    );
+  if (upper.includes('INTERNALDATE'))
+    items.push(`INTERNALDATE "${mail.broken === 'date' ? `"${mail.internalDate}"` : mail.internalDate}"`);
   if (upper.includes('ENVELOPE')) {
     // The Message-ID's quotes are not escaped, which IMAP doesn't allow in a quoted string.
     const messageId = mail.broken === 'envelope' ? `"${mail.messageId}"` : quoted(mail.messageId);
@@ -288,6 +293,55 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
       ]);
       expect(page.items[1]!.from).toEqual({ name: 'Max', email: 'max@chambres.example.test' });
       expect(page.exhausted).toBe(true);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('lists and reads a message the server sends a malformed FLAGS for', async () => {
+    const test = await startServer([mail(1), booking({ broken: 'flags' }), mail(3)]);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items.map((item) => item.subject)).toEqual([
+        'Message 3',
+        'Max from Les Chambres rouges',
+        'Message 1',
+      ]);
+      expect(page.exhausted).toBe(true);
+      expect(page.diagnostics).toBeUndefined();
+      // Its flags can't be read, so it is listed as unread and not starred.
+      expect(page.items[1]).toMatchObject({
+        from: { name: 'Max', email: 'max@chambres.example.test' },
+        date: '2026-10-14T13:51:00.000Z',
+        flags: { read: false, starred: false, draft: false },
+      });
+      const message = await test.provider.getMessage(page.items[1]!.id);
+      expect(message.body?.text).toContain('Maxwell confirmed the room.');
+      // Its BODYSTRUCTURE is still read, so its preview loads.
+      const previews = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10, includeSnippet: true });
+      expect(previews.items[1]!.snippet).toBe('Maxwell confirmed the room.');
+      expect(previews.diagnostics).toBeUndefined();
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('keeps the flags of a message the server sends a malformed INTERNALDATE for', async () => {
+    const test = await startServer([mail(1), booking({ broken: 'date' }), mail(3)]);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items.map((item) => item.subject)).toEqual([
+        'Message 3',
+        'Max from Les Chambres rouges',
+        'Message 1',
+      ]);
+      expect(page.exhausted).toBe(true);
+      expect(page.items[1]).toMatchObject({
+        date: '2026-10-14T13:51:00.000Z',
+        flags: { read: true, starred: true, draft: false },
+      });
+      const message = await test.provider.getMessage(page.items[1]!.id);
+      expect(message.body?.text).toContain('Maxwell confirmed the room.');
     } finally {
       await test.close();
     }

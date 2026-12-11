@@ -41,7 +41,9 @@ export function isChangedMidRead(error: unknown): boolean {
 /** Whether a message is gone from the open folder or marked for expunging. */
 export async function isGone(client: ImapFlow, uid: number): Promise<boolean> {
   const current = await client.fetchOne(uid, { flags: true }, { uid: true });
-  return !current || Boolean(current.flags?.has('\\Deleted'));
+  if (current) return Boolean(current.flags?.has('\\Deleted'));
+  // A reply whose FLAGS can't be parsed is dropped too, so ask whether the folder still holds the UID.
+  return !(await client.fetchOne(uid, { uid: true }, { uid: true }));
 }
 
 /** Whether a failed read's message is gone, when a folder is still open to check. */

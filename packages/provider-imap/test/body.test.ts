@@ -1,7 +1,14 @@
 import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import type { MessageStructureObject } from 'imapflow';
-import { downloadBody, downloadListBody, downloadSnippets, inspectStructure, isChangedMidRead } from '../src/body.js';
+import {
+  downloadBody,
+  downloadListBody,
+  downloadSnippets,
+  inspectStructure,
+  isChangedMidRead,
+  isGone,
+} from '../src/body.js';
 
 describe('IMAP body structure', () => {
   it('uses part 1 for a single-part message', () => {
@@ -572,5 +579,26 @@ describe('IMAP body download interrupted between chunks', () => {
 
     expect(isChangedMidRead(error)).toBe(false);
     expect(error).toMatchObject({ code: 'DownloadIncomplete' });
+  });
+});
+
+describe('whether a message is gone', () => {
+  const client = (replies: { flags: unknown; uid: unknown }) =>
+    ({
+      fetchOne: vi.fn(async (_uid: number, query: { flags?: boolean }) => (query.flags ? replies.flags : replies.uid)),
+    }) as unknown as Parameters<typeof isGone>[0];
+
+  it('keeps a message whose FLAGS reply could not be parsed while the folder still holds it', async () => {
+    await expect(isGone(client({ flags: false, uid: { uid: 7 } }), 7)).resolves.toBe(false);
+  });
+
+  it('calls a message gone once the folder no longer holds it', async () => {
+    await expect(isGone(client({ flags: false, uid: false }), 7)).resolves.toBe(true);
+  });
+
+  it('calls a message gone once it is marked for expunging', async () => {
+    await expect(
+      isGone(client({ flags: { uid: 7, flags: new Set(['\\Deleted']) }, uid: { uid: 7 } }), 7),
+    ).resolves.toBe(true);
   });
 });
