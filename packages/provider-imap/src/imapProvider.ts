@@ -918,7 +918,12 @@ async function fetchRows(
   query: Parameters<ImapFlow['fetch']>[1],
 ): Promise<Map<number, FetchMessageObject>> {
   const rows = new Map<number, FetchMessageObject>();
-  for await (const message of client.fetch(uids.join(','), query, { uid: true })) rows.set(message.uid, message);
+  // A FETCH can also carry a flag change another client made meanwhile, so rows for one UID are merged
+  // instead of the last replacing the one the command asked for.
+  for await (const message of client.fetch(uids.join(','), query, { uid: true })) {
+    const row = rows.get(message.uid);
+    rows.set(message.uid, row ? Object.assign(row, message) : message);
+  }
   return rows;
 }
 
@@ -928,7 +933,9 @@ async function fetchRows(
  * escape. The reply can't be parsed, so the message looks deleted. Here it is fetched without an ENVELOPE,
  * and its fields come from its headers instead, which arrive as a literal whatever they hold. A message
  * whose BODYSTRUCTURE can't be parsed either is read without it, and lists no attachments: withoutStructure
- * has its UID. unreadable has the UIDs that still gave no reply with headers.
+ * has its UID. One whose FLAGS or INTERNALDATE can't be parsed is read from its headers alone, and then
+ * asked for each of those on its own, so one broken item doesn't lose the other. unreadable has the UIDs
+ * that still gave no reply with headers.
  */
 async function recoverMetadata(
   client: ImapFlow,
@@ -939,24 +946,62 @@ async function recoverMetadata(
   const withoutStructure: number[] = [];
   let unreadable = held;
   const names = headers === true ? true : [...ENVELOPE_HEADER_NAMES, ...headers];
-  for (const bodyStructure of [true, false]) {
+  const attempts = [
+    { flags: true, internalDate: true, bodyStructure: true },
+    { flags: true, internalDate: true, bodyStructure: false },
+    { flags: false, internalDate: false, bodyStructure: false },
+  ];
+  for (const attempt of attempts) {
     if (!unreadable.length) break;
     const rows = await fetchRows(client, unreadable, {
-      flags: true,
-      internalDate: true,
-      bodyStructure,
+      ...(attempt.flags ? { flags: true } : {}),
+      ...(attempt.internalDate ? { internalDate: true } : {}),
+      ...(attempt.bodyStructure ? { bodyStructure: true } : {}),
       headers: names,
     });
+    const recovered: number[] = [];
     for (const uid of unreadable) {
       const row = rows.get(uid);
       if (!row?.headers) continue;
       row.envelope = await envelopeFromHeaders(row.headers);
       messages.set(uid, row);
-      if (!bodyStructure) withoutStructure.push(uid);
+      recovered.push(uid);
+      if (attempt.flags && !attempt.bodyStructure) withoutStructure.push(uid);
+    }
+    if (!attempt.flags && recovered.length) {
+      withoutStructure.push(...(await addSeparateItems(client, recovered, messages)));
     }
     unreadable = unreadable.filter((uid) => !messages.has(uid));
   }
   return { messages, unreadable, withoutStructure };
+}
+
+/**
+ * Asks for the FLAGS, the INTERNALDATE and the BODYSTRUCTURE of messages read from their headers alone, one
+ * item at a time, and keeps each item whose reply can be parsed. A message whose FLAGS still can't be read is
+ * listed as unread and not starred, and one without an INTERNALDATE is dated from its Date header. Returns the
+ * UIDs whose BODYSTRUCTURE still can't be read.
+ */
+async function addSeparateItems(
+  client: ImapFlow,
+  uids: number[],
+  messages: Map<number, FetchMessageObject>,
+): Promise<number[]> {
+  const flags = await fetchRows(client, uids, { flags: true });
+  const dates = await fetchRows(client, uids, { internalDate: true });
+  const structures = await fetchRows(client, uids, { bodyStructure: true });
+  const withoutStructure: number[] = [];
+  for (const uid of uids) {
+    const message = messages.get(uid)!;
+    const flagged = flags.get(uid)?.flags;
+    if (flagged) message.flags = flagged;
+    const internalDate = dates.get(uid)?.internalDate;
+    if (internalDate !== undefined) message.internalDate = internalDate;
+    const bodyStructure = structures.get(uid)?.bodyStructure;
+    if (bodyStructure) message.bodyStructure = bodyStructure;
+    else withoutStructure.push(uid);
+  }
+  return withoutStructure;
 }
 
 /** The folder holds the message, but none of the mail server's replies for it could be parsed. */
