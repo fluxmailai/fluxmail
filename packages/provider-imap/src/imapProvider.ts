@@ -926,15 +926,16 @@ async function fetchRows(
  * reply for a message can break IMAP's syntax, as iCloud's does when an ENVELOPE holds a quote it didn't
  * escape. The reply can't be parsed, so the message looks deleted. Here it is fetched without an ENVELOPE,
  * and its fields come from its headers instead, which arrive as a literal whatever they hold. A message
- * whose BODYSTRUCTURE can't be parsed either is read without it, and lists no attachments. unreadable has
- * the UIDs that still gave no reply with headers.
+ * whose BODYSTRUCTURE can't be parsed either is read without it, and lists no attachments: withoutStructure
+ * has its UID. unreadable has the UIDs that still gave no reply with headers.
  */
 async function recoverMetadata(
   client: ImapFlow,
   held: number[],
   headers: true | string[],
-): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: number[] }> {
+): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: number[]; withoutStructure: number[] }> {
   const messages = new Map<number, FetchMessageObject>();
+  const withoutStructure: number[] = [];
   let unreadable = held;
   const names = headers === true ? true : [...ENVELOPE_HEADER_NAMES, ...headers];
   for (const bodyStructure of [true, false]) {
@@ -950,10 +951,11 @@ async function recoverMetadata(
       if (!row?.headers) continue;
       row.envelope = await envelopeFromHeaders(row.headers);
       messages.set(uid, row);
+      if (!bodyStructure) withoutStructure.push(uid);
     }
     unreadable = unreadable.filter((uid) => !messages.has(uid));
   }
-  return { messages, unreadable };
+  return { messages, unreadable, withoutStructure };
 }
 
 /** The folder holds the message, but none of the mail server's replies for it could be parsed. */
@@ -994,6 +996,14 @@ async function fetchStructure(client: ImapFlow, uid: number): Promise<FetchMessa
     (await client.fetchOne(uid, { bodyStructure: true }, { uid: true })) ||
     (await client.fetchOne(uid, { uid: true }, { uid: true }))
   );
+}
+
+function snippetUnavailable(): SearchDiagnostic {
+  return {
+    code: 'snippet_unavailable',
+    severity: 'warning',
+    message: 'A message preview could not be loaded. Message metadata is still available.',
+  };
 }
 
 function messagesUnavailable(path: string, count: number): SearchDiagnostic {
@@ -1868,13 +1878,7 @@ export class ImapProvider implements EmailProvider {
         if (enrichment.searchContext !== undefined) message.searchContext = enrichment.searchContext;
       } catch {
         options.signal?.throwIfAborted();
-        if (options.snippet) {
-          options.snippetDiagnostics?.push({
-            code: 'snippet_unavailable',
-            severity: 'warning',
-            message: 'A message preview could not be loaded. Message metadata is still available.',
-          });
-        }
+        if (options.snippet) options.snippetDiagnostics?.push(snippetUnavailable());
         if (options.searchContextText) {
           message.searchContext = { status: 'unavailable' };
           options.searchContextDiagnostics?.push({
@@ -1885,6 +1889,8 @@ export class ImapProvider implements EmailProvider {
         }
       }
     }
+    // A message read without its BODYSTRUCTURE has no part to take a preview from.
+    if (options.snippet && !fetched.bodyStructure) options.snippetDiagnostics?.push(snippetUnavailable());
     if (options.searchContextText && !fetched.bodyStructure) {
       message.searchContext = { status: 'unavailable' };
     }
@@ -2101,6 +2107,8 @@ export class ImapProvider implements EmailProvider {
             const readCandidates = async (candidates: number[], nextUpper?: number): Promise<boolean> => {
               const uids = candidates.filter((uid) => upperUid === undefined || uid <= upperUid);
               let batch = new Map<number, FetchMessageObject>();
+              let batchUnreadable = new Set<number>();
+              let batchWithoutStructure = new Set<number>();
               let stored: Map<number, ImapMessageLocation | null> | undefined;
               let batchEnd = 0;
               const previews: { message: Message; fetched: FetchMessageObject }[] = [];
@@ -2142,20 +2150,32 @@ export class ImapProvider implements EmailProvider {
                   const fetchStarted = Date.now();
                   const fetchedBatch = await this.fetchBatch(client, batchUids);
                   batch = fetchedBatch.messages;
-                  unreadableHere += fetchedBatch.unreadable;
+                  batchUnreadable = fetchedBatch.unreadable;
+                  batchWithoutStructure = fetchedBatch.withoutStructure;
                   msPerCandidate = Math.max(0, Date.now() - fetchStarted) / batchUids.length;
                   stored = await this.findStoredLocations(path, uidValidity, [...batch.keys()]);
                 }
                 inspectedCandidates += 1;
                 const fetched = batch.get(uid);
-                if (!fetched) continue;
-                const hasAttachment = inspectStructure(fetched.bodyStructure).attachments.some(
-                  (attachment) => attachment.disposition !== 'inline',
-                );
-                if (query.hasAttachment !== undefined && hasAttachment !== query.hasAttachment) continue;
+                if (!fetched) {
+                  // Counted as the page reaches it, so a page that stops earlier leaves it to the next one.
+                  if (batchUnreadable.has(uid)) unreadableHere += 1;
+                  continue;
+                }
                 const receivedAt = isoDate(fetched.internalDate ?? fetched.envelope?.date);
                 if (query.after && receivedAt < `${query.after}T00:00:00.000Z`) continue;
                 if (query.before && receivedAt >= `${query.before}T00:00:00.000Z`) continue;
+                if (query.hasAttachment !== undefined) {
+                  // Without its BODYSTRUCTURE, nothing says whether the message has an attachment.
+                  if (batchWithoutStructure.has(uid)) {
+                    unreadableHere += 1;
+                    continue;
+                  }
+                  const hasAttachment = inspectStructure(fetched.bodyStructure).attachments.some(
+                    (attachment) => attachment.disposition !== 'inline',
+                  );
+                  if (hasAttachment !== query.hasAttachment) continue;
+                }
                 if (items.length === pageSize) {
                   nextCursor = resumeAt(uid);
                   break candidates;
@@ -2328,17 +2348,14 @@ export class ImapProvider implements EmailProvider {
         ? [{ uid: fetched.uid, structure: fetched.bodyStructure, parts: inspectStructure(fetched.bodyStructure) }]
         : [],
     );
-    if (!entries.length) return;
-    const snippets = await downloadSnippets(client, entries, deadlineAt);
+    const snippets = entries.length
+      ? await downloadSnippets(client, entries, deadlineAt)
+      : new Map<number, string | undefined>();
     signal?.throwIfAborted();
     for (const { message, fetched } of previews) {
-      if (!fetched.bodyStructure) continue;
-      if (!snippets.has(fetched.uid)) {
-        diagnostics.push({
-          code: 'snippet_unavailable',
-          severity: 'warning',
-          message: 'A message preview could not be loaded. Message metadata is still available.',
-        });
+      // A message read without its BODYSTRUCTURE has no part to take a preview from.
+      if (!fetched.bodyStructure || !snippets.has(fetched.uid)) {
+        diagnostics.push(snippetUnavailable());
         continue;
       }
       const snippet = snippets.get(fetched.uid);
@@ -2348,21 +2365,22 @@ export class ImapProvider implements EmailProvider {
 
   /**
    * Fetches list metadata for several UIDs with one UID FETCH. Expunged UIDs are absent. A message the
-   * fetch returned nothing for is read as recoverMetadata describes, and unreadable counts the ones the
-   * folder holds that couldn't be read that way either.
+   * fetch returned nothing for is read as recoverMetadata describes. unreadable has the UIDs the folder
+   * holds that couldn't be read that way either, and withoutStructure those read without a BODYSTRUCTURE.
    */
   private async fetchBatch(
     client: ImapFlow,
     uids: number[],
-  ): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: number }> {
+  ): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: Set<number>; withoutStructure: Set<number> }> {
     const messages = new Map<number, FetchMessageObject>();
-    if (!uids.length) return { messages, unreadable: 0 };
+    const complete = { messages, unreadable: new Set<number>(), withoutStructure: new Set<number>() };
+    if (!uids.length) return complete;
     return imapStep('fetch', async () => {
       for await (const message of client.fetch(uids.join(','), LIST_FETCH, { uid: true })) {
         messages.set(message.uid, message);
       }
       const missing = uids.filter((uid) => !messages.has(uid));
-      if (!missing.length) return { messages, unreadable: 0 };
+      if (!missing.length) return complete;
       // An expunged UID answers nothing here either, and is left out as before.
       const held = await fetchRows(client, missing, { uid: true });
       const recovered = await recoverMetadata(
@@ -2371,7 +2389,11 @@ export class ImapProvider implements EmailProvider {
         HEADER_NAMES,
       );
       for (const [uid, message] of recovered.messages) messages.set(uid, message);
-      return { messages, unreadable: recovered.unreadable.length };
+      return {
+        messages,
+        unreadable: new Set(recovered.unreadable),
+        withoutStructure: new Set(recovered.withoutStructure),
+      };
     });
   }
 
@@ -2603,6 +2625,8 @@ export class ImapProvider implements EmailProvider {
       unreadable ??= error;
       unreadablePaths.add(path);
     };
+    // A message the server gave no readable reply for, which the thread leaves out as it does those folders.
+    let unreadableMessage: EmailError | undefined;
     // One at a time, as the mailbox lock would run them anyway.
     const fetchAll = async (locations: ImapMessageLocation[]) => {
       for (const location of locations) {
@@ -2613,6 +2637,10 @@ export class ImapProvider implements EmailProvider {
         } catch (error) {
           if (skipUnreadable && unreadableFolder(error) && this.closes === closes) {
             leaveOut(location.mailboxPath, error);
+            continue;
+          }
+          if (skipUnreadable && error instanceof UnreadableMessageError) {
+            unreadableMessage ??= error;
             continue;
           }
           // A message another mail app deleted is left out.
@@ -2632,9 +2660,10 @@ export class ImapProvider implements EmailProvider {
     }
     await fetchAll(locations);
     const messages = [...byId.values()].filter((message) => !removed.has(message.id));
-    if (!messages.length) throw unreadable ?? new EmailError('not_found', `No thread with id "${id}"`);
+    if (!messages.length)
+      throw unreadable ?? unreadableMessage ?? new EmailError('not_found', `No thread with id "${id}"`);
     messages.sort((a, b) => a.date.localeCompare(b.date));
-    if (unreadablePaths.size) incomplete = true;
+    if (unreadablePaths.size || unreadableMessage) incomplete = true;
     return { id, subject: messages[0]?.subject ?? '', messages, ...(incomplete ? { incomplete: true as const } : {}) };
   }
 

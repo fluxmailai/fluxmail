@@ -458,6 +458,81 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
     }
   });
 
+  it('leaves a stored message it can no longer read out of its thread, which is then incomplete', async () => {
+    const reply = booking({ broken: undefined, subject: 'Re: Message 1', inReplyTo: '<message-1@example.test>' });
+    const mailbox = [mail(1), reply];
+    const test = await startServer(mailbox);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      const threadId = page.items[0]!.threadId;
+      expect((await test.provider.getThread(threadId)).messages).toHaveLength(2);
+      reply.broken = 'row';
+      const thread = await test.provider.getThread(threadId);
+      expect(thread.messages.map((item) => item.subject)).toEqual(['Message 1']);
+      expect(thread.incomplete).toBe(true);
+      expect(test.store.rows.has(page.items[0]!.id)).toBe(true);
+      mailbox[0]!.broken = 'row';
+      await expect(test.provider.getThread(threadId)).rejects.toMatchObject({ code: 'provider_unavailable' });
+    } finally {
+      await test.close();
+    }
+  });
+
+  it.each([true, false])(
+    'does not guess whether a message without a readable BODYSTRUCTURE has an attachment: %s',
+    async (hasAttachment) => {
+      const test = await startServer([mail(1), booking({ broken: 'structure' })]);
+      try {
+        const page = await test.provider.listMessages({ folder: 'inbox', hasAttachment }, { pageSize: 10 });
+        expect(page.items.map((item) => item.subject)).toEqual(hasAttachment ? [] : ['Message 1']);
+        expect(page.exhausted).toBe(false);
+        expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable' })]);
+      } finally {
+        await test.close();
+      }
+    },
+  );
+
+  it('says a preview is missing for a message without a readable BODYSTRUCTURE', async () => {
+    const test = await startServer([mail(1), booking({ broken: 'structure' })]);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10, includeSnippet: true });
+      expect(page.items.map((item) => [item.subject, item.snippet])).toEqual([
+        ['Max from Les Chambres rouges', undefined],
+        ['Message 1', 'Body of message 1'],
+      ]);
+      expect(page.exhausted).toBe(true);
+      expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'snippet_unavailable' })]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('warns about an unreadable message on the page that reaches it, and only there', async () => {
+    const test = await startServer([booking({ uid: 1, broken: 'row' }), mail(2), mail(3), mail(4)]);
+    try {
+      // A date filter fetches the folder's candidates in one batch, well past the first page.
+      const query = { folder: 'inbox', after: '2026-08-01' };
+      const pages = [await test.provider.listMessages(query, { pageSize: 1 })];
+      while (pages.at(-1)!.nextPageToken) {
+        pages.push(await test.provider.listMessages(query, { pageSize: 1, pageToken: pages.at(-1)!.nextPageToken }));
+      }
+      expect(pages.map((page) => page.items.map((item) => item.subject))).toEqual([
+        ['Message 4'],
+        ['Message 3'],
+        ['Message 2'],
+      ]);
+      expect(pages.map((page) => page.diagnostics?.map((item) => item.code))).toEqual([
+        undefined,
+        undefined,
+        ['message_unavailable'],
+      ]);
+      expect(pages.map((page) => page.exhausted)).toEqual([false, false, false]);
+    } finally {
+      await test.close();
+    }
+  });
+
   it('keeps the warning on the pages after the one with the unreadable message', async () => {
     const test = await startServer([mail(1), mail(2), booking({ uid: 3, broken: 'row' }), mail(4)]);
     try {
