@@ -4,9 +4,12 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-11
+
 ### Fixed
 
-- [MCP / CLI / REST] List, search and read IMAP messages that the mail server describes in a reply that breaks IMAP's syntax, as iCloud Mail does for some messages. Fluxmail left these messages out and still reported the folder as fully listed. It now reads their sender, recipients, subject and date from the message headers. When a message still can't be read, a listing adds a `message_unavailable` warning and reports `exhausted: false`, and a thread reports `incomplete: true` ([#406](https://github.com/fluxmailai/fluxmail/pull/406))
+- [MCP / CLI / REST] List, search and read IMAP messages that the mail server describes in a reply that breaks IMAP's syntax, as iCloud Mail does for some messages. Fluxmail left these messages out and still reported the folder as fully listed. It now reads their sender, recipients, subject and date from the message headers. When a message still can't be read, a listing adds a `message_unavailable` warning and reports `exhausted: false`, a thread reports `incomplete: true`, and reading the message or its attachments fails with `provider_unavailable` instead of `not_found` ([#406](https://github.com/fluxmailai/fluxmail/pull/406))
+- [MCP / CLI / REST] Change the rest of an IMAP batch in one more request when Fluxmail can't find one of its messages, instead of changing each message on its own and searching folders again for every one. The messages it can't find still fail as not found ([#407](https://github.com/fluxmailai/fluxmail/pull/407))
 
 ## [0.35.0] - 2026-12-09
 
@@ -725,7 +728,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.35.1...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -770,3 +773,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.34.1]: https://github.com/fluxmailai/fluxmail/compare/v0.34.0...v0.34.1
 [0.34.2]: https://github.com/fluxmailai/fluxmail/compare/v0.34.1...v0.34.2
 [0.35.0]: https://github.com/fluxmailai/fluxmail/compare/v0.34.2...v0.35.0
+[0.35.1]: https://github.com/fluxmailai/fluxmail/compare/v0.35.0...v0.35.1
