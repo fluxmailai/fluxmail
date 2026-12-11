@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import iconv from 'iconv-lite';
 import libmime from 'libmime';
@@ -51,12 +52,15 @@ async function goneFromOpenFolder(client: ImapFlow, uid: number): Promise<boolea
   return Boolean(client.mailbox) && (await isGone(client, uid).catch(() => false));
 }
 
-/** Download a message part, failing with a typed error when the server returns nothing for it. */
-export async function downloadPart(
+/** What a part download takes: ImapFlow's options without the window, which only a read again sets. */
+type PartDownloadOptions = { uid: true; maxBytes?: number; decodeText?: boolean };
+
+/** Start ImapFlow's download of a part, failing with a typed error when the server returns nothing for it. */
+async function startDownload(
   client: ImapFlow,
   uid: number,
   part: string,
-  options: { uid: true; maxBytes?: number },
+  options: PartDownloadOptions & { chunkSize?: number },
 ): Promise<DownloadObject> {
   let downloaded: Partial<DownloadObject>;
   try {
@@ -69,7 +73,7 @@ export async function downloadPart(
   }
   // ImapFlow resolves {} when no folder is open or the server returns no content.
   const { meta, content } = downloaded;
-  if (meta && content) return { meta, content: failWhenGone(client, uid, content) };
+  if (meta && content) return { meta, content };
   if (!client.mailbox) {
     // The connection ID lets mapImapError report why the connection closed.
     const closed = Object.assign(new Error('Connection not available'), { code: 'NoConnection', cid: client.id });
@@ -80,11 +84,164 @@ export async function downloadPart(
 }
 
 /**
+ * Download a message part, failing with a typed error when the server returns nothing for it. Give the part's
+ * BODYSTRUCTURE node when there is one, so a download that ends short of the part's size is read again.
+ */
+export async function downloadPart(
+  client: ImapFlow,
+  uid: number,
+  part: string,
+  options: PartDownloadOptions,
+  node?: MessageStructureObject,
+): Promise<DownloadObject> {
+  const { meta, content } = await startDownload(client, uid, part, options);
+  return { meta, content: failWhenGone(client, uid, readToEnd(client, uid, part, options, node, content)) };
+}
+
+/** The window ImapFlow reads a part in, unless the caller sets another. */
+const DOWNLOAD_WINDOW = 64 * 1024;
+
+/**
+ * The window for reading a part again in one fetch. A part this size, encoded and wrapped, stays under the
+ * client's 64 MiB response limit. ImapFlow holds each window in memory before it passes the window on.
+ */
+const WHOLE_PART_WINDOW = 32 * 1024 * 1024;
+
+/**
+ * Bytes at the end of a download that a decoder may have changed when the download stopped partway through the
+ * part: quoted-printable drops trailing spaces and writes a split escape as is. They are counted as part of a full
+ * window, and held back until the download is known to be whole.
+ */
+const DECODER_SLACK = 64;
+
+const IDENTITY_ENCODINGS = new Set(['7bit', '8bit', 'binary']);
+
+/** Whether `bytes` ends at, or just short of, a multiple of `window`. */
+function fillsWindows(bytes: number, window: number): boolean {
+  return bytes > 0 && (window - (bytes % window)) % window <= DECODER_SLACK;
+}
+
+/**
+ * Whether `received` bytes are fewer than the part's BODYSTRUCTURE size allows, with room for short base64 lines
+ * and for servers that count line breaks differently. Some servers give the decoded size instead, which only
+ * raises the true count.
+ */
+function belowStructureSize(received: number, node: MessageStructureObject | undefined): boolean {
+  if (!node?.size) return false;
+  const encoding = node.encoding?.toLowerCase();
+  const least = encoding === 'base64' ? 0.7 : encoding === 'quoted-printable' ? 0.3 : 0.9;
+  return received < Math.floor(node.size * least);
+}
+
+/**
+ * Whether a download that yielded `received` bytes may have stopped before the end of its part. ImapFlow reads a
+ * part in windows and ends without an error when a window comes back empty, without the part, or longer than asked
+ * for. Yahoo answers a window of the encoded part with a window of the decoded file, encoded again, so ImapFlow
+ * takes the first window for the whole part and the file stops at a multiple of the window. A part that isn't
+ * transfer-encoded can't come back longer, so only its size is checked. A false alarm downloads the part again.
+ */
+function mayBeShort(received: number, node: MessageStructureObject | undefined, maxBytes: number | undefined): boolean {
+  if (maxBytes !== undefined && received >= maxBytes) return false;
+  if (belowStructureSize(received, node)) return true;
+  const identity = Boolean(node?.size) && IDENTITY_ENCODINGS.has(node?.encoding?.toLowerCase() ?? '');
+  return !identity && fillsWindows(received, DOWNLOAD_WINDOW);
+}
+
+/**
+ * Passes a part's download through and, when it may have ended early, reads the whole part again in one fetch and
+ * yields the bytes the first download didn't. The last bytes of the first download wait until it is known to be
+ * whole, so a decoder's guess at a cut-off end is replaced by the second read. A second read that doesn't start with
+ * the bytes already sent, or that may have stopped early too, fails the stream, as those bytes can't be taken back.
+ */
+function readToEnd(
+  client: ImapFlow,
+  uid: number,
+  part: string,
+  options: PartDownloadOptions,
+  node: MessageStructureObject | undefined,
+  content: Readable,
+): Readable {
+  let again: Readable | undefined;
+  let stopped = false;
+  return generatedStream(
+    (async function* () {
+      const sent = createHash('sha256');
+      let sentBytes = 0;
+      let held = Buffer.alloc(0);
+      const send = (bytes: Buffer) => {
+        sent.update(bytes);
+        sentBytes += bytes.length;
+        return bytes;
+      };
+      for await (const chunk of content) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+        if (held.length + bytes.length <= DECODER_SLACK) {
+          held = Buffer.concat([held, bytes]);
+          continue;
+        }
+        if (bytes.length >= DECODER_SLACK) {
+          if (held.length) yield send(held);
+          if (bytes.length > DECODER_SLACK) yield send(bytes.subarray(0, bytes.length - DECODER_SLACK));
+          held = Buffer.from(bytes.subarray(bytes.length - DECODER_SLACK));
+        } else {
+          const joined = Buffer.concat([held, bytes]);
+          yield send(joined.subarray(0, joined.length - DECODER_SLACK));
+          held = joined.subarray(joined.length - DECODER_SLACK);
+        }
+      }
+      if (!mayBeShort(sentBytes + held.length, node, options.maxBytes)) {
+        if (held.length) yield held;
+        return;
+      }
+      again = (await startDownload(client, uid, part, { ...options, chunkSize: WHOLE_PART_WINDOW })).content;
+      // The reader stopped while the second read started.
+      if (stopped) {
+        again.destroy();
+        return;
+      }
+      // The bytes already sent are checked, not sent again.
+      const resent = createHash('sha256');
+      let reread = 0;
+      let checked = false;
+      for await (const chunk of again) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+        const repeated = Math.max(0, Math.min(bytes.length, sentBytes - reread));
+        if (!checked) resent.update(bytes.subarray(0, repeated));
+        reread += bytes.length;
+        if (!checked && reread >= sentBytes) {
+          checked = true;
+          if (!resent.digest().equals(sent.digest())) throw differentContentError(part);
+        }
+        if (repeated < bytes.length) yield bytes.subarray(repeated);
+      }
+      if (reread < sentBytes) {
+        throw fetchError(`The IMAP server returned less of message part ${part} when it was read again`);
+      }
+      // A part that fits one window came back whole, whatever its size says, as servers misreport sizes too. One
+      // that may need more was read in windows again and may have stopped early once more.
+      const windowed = (node?.size ?? 0) >= WHOLE_PART_WINDOW || fillsWindows(reread, WHOLE_PART_WINDOW);
+      if (windowed && (belowStructureSize(reread, node) || fillsWindows(reread, WHOLE_PART_WINDOW))) {
+        throw fetchError(`The IMAP server returned message part ${part} short of its size when it was read again`);
+      }
+    })(),
+    () => {
+      stopped = true;
+      if (!content.readableEnded) content.destroy();
+      if (again && !again.readableEnded) again.destroy();
+    },
+  );
+}
+
+function differentContentError(part: string): EmailError {
+  return fetchError(`The IMAP server returned different content for message part ${part} when it was read again`);
+}
+
+/**
  * ImapFlow reads a large part in chunks and fails the stream with
  * DownloadIncomplete when the message is gone before the last chunk.
  */
 function failWhenGone(client: ImapFlow, uid: number, content: Readable): Readable {
-  const wrapped = Readable.from(
+  return generatedStream(
     (async function* () {
       try {
         yield* content;
@@ -94,12 +251,25 @@ function failWhenGone(client: ImapFlow, uid: number, content: Readable): Readabl
         throw error;
       }
     })(),
+    () => {
+      if (!content.readableEnded) content.destroy();
+    },
   );
-  // A reader that stops early stops the server's download too.
-  wrapped.once('close', () => {
-    if (!content.readableEnded) content.destroy();
-  });
-  return wrapped;
+}
+
+/**
+ * A byte stream of what the generator yields. Destroying it calls stop() at once, so a reader that stops early
+ * stops the downloads the generator reads too. Readable.from alone emits 'close' only once the generator's pending
+ * read settles, which a download that is still running holds back.
+ */
+function generatedStream(source: AsyncGenerator<Buffer>, stop: () => void): Readable {
+  const stream = Readable.from(source, { objectMode: false });
+  const destroy = stream._destroy.bind(stream);
+  stream._destroy = (error, callback) => {
+    stop();
+    destroy(error, callback);
+  };
+  return stream;
 }
 
 export interface BodyParts {
@@ -186,10 +356,44 @@ export function encodedLimit(encoding: string | undefined, maxBytes: number): nu
 }
 
 async function readPart(client: ImapFlow, uid: number, part: string, node?: MessageStructureObject): Promise<string> {
-  const { meta, content } = await downloadPart(client, uid, part, { uid: true });
+  const { meta, content, decoded } = await downloadText(client, uid, part, node);
   const chunks: Buffer[] = [];
   for await (const chunk of content) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  return decodeText(Buffer.concat(chunks), meta, node, true);
+  return decodeText(unflowed(Buffer.concat(chunks), meta, node, decoded), meta, node, true);
+}
+
+/**
+ * Download a text part with its format and charset left to Fluxmail, so the download counts the bytes the server
+ * sent and can tell when it stopped early. iconv-lite has no Japanese ISO-2022 or EUC decoder, so ImapFlow still
+ * decodes a part whose structure or own header names one of those; `decoded` says it did.
+ */
+async function downloadText(
+  client: ImapFlow,
+  uid: number,
+  part: string,
+  node: MessageStructureObject | undefined,
+  maxBytes?: number,
+): Promise<DownloadObject & { decoded: boolean }> {
+  const options = { uid: true as const, ...(maxBytes !== undefined ? { maxBytes } : {}) };
+  if (!JAPANESE_CHARSET.test(node?.parameters?.charset ?? '')) {
+    const raw = await downloadPart(client, uid, part, { ...options, decodeText: false }, node);
+    if (!JAPANESE_CHARSET.test(raw.meta.charset ?? '')) return { ...raw, decoded: false };
+    raw.content.destroy();
+  }
+  // Converted text isn't the size the structure gives, so only the window check applies.
+  return { ...(await downloadPart(client, uid, part, options)), decoded: true };
+}
+
+/** Removes format=flowed line breaks from text ImapFlow left as sent. */
+function unflowed(
+  bytes: Buffer,
+  meta: DownloadObject['meta'],
+  node: MessageStructureObject | undefined,
+  decoded: boolean,
+): Buffer {
+  // decodeText() unwraps a part with a misreported header from its body structure.
+  if (decoded || !meta.flowed || (node && misreportedPartHeader(meta, node))) return bytes;
+  return Buffer.from(libmime.decodeFlowed(bytes.toString('binary'), meta.delSp), 'binary');
 }
 
 function decodeText(
@@ -235,7 +439,8 @@ export async function downloadListBody(
     return options.searchContextText ? { searchContext: { status: 'unavailable' } } : {};
   }
   const inputLimit = options.searchContextText ? SEARCH_CONTEXT_INPUT_LIMIT : SNIPPET_INPUT_LIMIT;
-  const { meta, content } = await downloadPart(client, uid, part, { uid: true, maxBytes: inputLimit });
+  const node = options.structure && partNode(options.structure, part);
+  const { meta, content, decoded: textDecoded } = await downloadText(client, uid, part, node, inputLimit);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of content) {
@@ -249,8 +454,7 @@ export async function downloadListBody(
   // ImapFlow reports a missing size as 0 or undefined. Without one, a part that filled the limit may have more.
   const expectedSize = meta.expectedSize ?? 0;
   const complete = size < inputLimit || (expectedSize > 0 && expectedSize <= size);
-  const node = options.structure && partNode(options.structure, part);
-  const decoded = decodeText(Buffer.concat(chunks, size), meta, node, complete);
+  const decoded = decodeText(unflowed(Buffer.concat(chunks, size), meta, node, textDecoded), meta, node, complete);
   const selectedBody = parts.text ? { text: decoded } : { html: decoded };
   const result: DownloadedListBody = {};
   if (options.snippet) {

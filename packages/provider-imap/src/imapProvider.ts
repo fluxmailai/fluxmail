@@ -3368,7 +3368,7 @@ export class ImapProvider implements EmailProvider {
     // A caller that stopped while it waited for the folder doesn't start a download.
     opts.signal?.throwIfAborted();
     if (!meta) return buffered();
-    const downloaded = await downloadPart(client, uid, mimePart, { uid: true });
+    const downloaded = await downloadPart(client, uid, mimePart, { uid: true }, structurePart);
     if (structurePart && misreportedPartHeader(downloaded.meta, structurePart)) {
       downloaded.content.destroy();
       return buffered();
@@ -3452,7 +3452,7 @@ export class ImapProvider implements EmailProvider {
       };
     }
     if (!meta) throw new EmailError('not_found', `No attachment with id "${attachmentId}"`);
-    const downloaded = await downloadPart(client, uid, mimePart, { uid: true });
+    const downloaded = await downloadPart(client, uid, mimePart, { uid: true }, structurePart);
     // Fluxmail decodes the part itself when the server returned the wrong MIME
     // header for it, so the limit then applies to the decoded bytes.
     const encoded = structurePart && misreportedPartHeader(downloaded.meta, structurePart) ? structurePart : undefined;

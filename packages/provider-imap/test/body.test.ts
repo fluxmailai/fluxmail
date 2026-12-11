@@ -104,7 +104,7 @@ describe('IMAP body structure', () => {
 
     expect(snippet).toHaveLength(300);
     expect(snippet).toMatch(/^Hello world é+/);
-    expect(download).toHaveBeenCalledWith(7, '1', { uid: true, maxBytes: 16 * 1024 });
+    expect(download).toHaveBeenCalledWith(7, '1', { uid: true, maxBytes: 16 * 1024, decodeText: false });
   });
 
   it('uses HTML only when no plain-text part is available', async () => {
@@ -140,7 +140,7 @@ describe('IMAP body structure', () => {
       searchContext: { status: 'matched', excerpt: expect.stringContaining('[ORDER_ID]') },
     });
     expect(download).toHaveBeenCalledOnce();
-    expect(download).toHaveBeenCalledWith(9, '1', { uid: true, maxBytes: 256 * 1024 });
+    expect(download).toHaveBeenCalledWith(9, '1', { uid: true, maxBytes: 256 * 1024, decodeText: false });
   });
 
   it('reports scan_limit when a partial download has no literal match', async () => {
@@ -191,6 +191,25 @@ describe('IMAP body download for nested parts', () => {
       meta: { expectedSize: replies[part]!.body.length, ...replies[part]!.meta },
       content: Readable.from([replies[part]!.body]),
     }));
+
+  it('lets the download decode a Japanese charset that only the part header names', async () => {
+    const single = { part: '1', type: 'text/plain', encoding: '7bit', size: 20 } as MessageStructureObject;
+    const jis = Buffer.from([0x1b, 0x24, 0x42, 0x24, 0x33, 0x24, 0x73, 0x1b, 0x28, 0x42]);
+    const download = vi.fn(async (_uid: number, _part: string, options: { decodeText?: boolean }) =>
+      options.decodeText === false
+        ? { meta: { contentType: 'text/plain', charset: 'iso-2022-jp' }, content: Readable.from([jis]) }
+        : {
+            meta: { contentType: 'text/plain', charset: 'utf-8' },
+            content: Readable.from([Buffer.from('\u3053\u3093')]),
+          },
+    );
+
+    await expect(downloadBody({ download } as never, 3, inspectStructure(single), single)).resolves.toEqual({
+      text: '\u3053\u3093',
+    });
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(download.mock.calls[1]![2]).not.toHaveProperty('decodeText');
+  });
 
   it('uses the part as decoded when the server returns its own MIME header', async () => {
     // Dovecot returns each part's own header for BODY[1.2.MIME], so the download
