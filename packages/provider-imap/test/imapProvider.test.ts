@@ -129,6 +129,20 @@ describe('ImapProvider streamed attachment downloads', () => {
     await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
   });
 
+  it('passes on a second read that arrives in several chunks', async () => {
+    const { provider, download } = attachmentProvider(8, []);
+    download
+      .mockResolvedValueOnce({
+        meta: { contentType: 'application/octet-stream', encoding: 'binary' },
+        content: Readable.from([Buffer.from('dat')]),
+      })
+      .mockResolvedValueOnce({
+        meta: { contentType: 'application/octet-stream', encoding: 'binary' },
+        content: Readable.from([Buffer.from('da'), Buffer.from('ta'), Buffer.from('da'), Buffer.from('ta')]),
+      });
+    await expect(provider.getAttachment('m1', 'part:1')).resolves.toMatchObject({ content: Buffer.from('datadata') });
+  });
+
   it('stops reading a part again when the reader cancels', async () => {
     const { provider, download, release } = attachmentProvider(8, []);
     const again = new PassThrough();

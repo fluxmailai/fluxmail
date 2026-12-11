@@ -206,7 +206,7 @@ function readToEnd(
       for await (const chunk of again) {
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
         const repeated = Math.max(0, Math.min(bytes.length, sentBytes - reread));
-        resent.update(bytes.subarray(0, repeated));
+        if (!checked) resent.update(bytes.subarray(0, repeated));
         reread += bytes.length;
         if (!checked && reread >= sentBytes) {
           checked = true;
