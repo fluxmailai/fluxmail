@@ -17,6 +17,7 @@ import { measureStep } from '../src/operationTiming.js';
 import { DeliveryCoordinator } from '../src/service/deliveryCoordinator.js';
 import { EmailService } from '../src/service/emailService.js';
 import { accounts, openDb } from '../src/storage/db.js';
+import { SqliteImapStateStore } from '../src/storage/imapState.js';
 import { buildMcpServer, MODIFY_TOOLS, toSendRequest, type McpServerOptions } from '../src/mcp/buildServer.js';
 import {
   ALL_MAIL_PERMISSION_POLICY,
@@ -2137,6 +2138,17 @@ describe('bulk modify failure telemetry', () => {
     db.insert(accounts)
       .values({ id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', createdAt: Date.now() })
       .run();
+    // Fluxmail has listed both messages, so a rejection names something else about them.
+    const store = new SqliteImapStateStore(db, 'acct_1');
+    for (const [index, id] of ['private-m1', 'private-m2'].entries())
+      void store.save({
+        id,
+        accountId: 'acct_1',
+        mailboxPath: 'INBOX',
+        uidValidity: '1',
+        uid: index + 1,
+        threadId: id,
+      });
     const account = { id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', capabilities: {} };
     const registry = {
       resolveAccountId: () => 'acct_1',

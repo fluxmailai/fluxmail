@@ -54,6 +54,7 @@ import { SearchCursorCodec } from '@fluxmail/core/search-cursor';
 import type { AccountRegistry } from '../accounts/registry.js';
 import { assertWithinQuota, checkLicenseState, type Entitlements } from '../licensing/entitlements.js';
 import type { FluxmailDb } from '../storage/db.js';
+import { SqliteImapStateStore } from '../storage/imapState.js';
 import { listMembers } from '../storage/members.js';
 import type { Principal } from '../auth.js';
 import { canAccessAccount, canAdminister, canSeeAccountMetadata } from '../authorization.js';
@@ -1790,6 +1791,34 @@ export class EmailService {
             authExpired = isEmailError(error) && error.code === 'auth_expired';
             recordCause(error);
             return { action, succeededIds: [], failed: [], uncertainIds: unique };
+          }
+          // An IMAP account refuses the whole batch, before it changes anything, when Fluxmail has no
+          // location for one of its messages, and each IMAP change on its own lists the folders, opens
+          // one and searches it again. So those messages fail as not found, and the rest change
+          // together in one more call.
+          const stored =
+            error.code === 'not_found' && account.provider === 'imap'
+              ? new SqliteImapStateStore(this.db, resolvedId).storedIds(unique)
+              : undefined;
+          if (stored && stored.size < unique.length) {
+            const rest = stored.size
+              ? await this.modify(
+                  resolvedId,
+                  unique.filter((id) => stored.has(id)),
+                  action,
+                )
+              : undefined;
+            const failed = new Map(rest?.failed.map((failure) => [failure.messageId, failure.code]));
+            recordCause(rest && modifyFailureCauses.has(rest) ? modifyFailureCauses.get(rest) : error);
+            return {
+              action,
+              succeededIds: rest?.succeededIds ?? [],
+              failed: unique.flatMap((messageId) => {
+                const code = stored.has(messageId) ? failed.get(messageId) : 'not_found';
+                return code === undefined ? [] : [{ messageId, code }];
+              }),
+              uncertainIds: rest?.uncertainIds ?? [],
+            };
           }
         }
       }
