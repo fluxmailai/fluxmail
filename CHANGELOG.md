@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP / CLI / REST] List, search and read IMAP messages that the mail server describes in a reply that breaks IMAP's syntax, as iCloud Mail does for some messages. Fluxmail left these messages out and still reported the folder as fully listed. It now reads their sender, recipients, subject and date from the message headers. When a message still can't be read, a listing adds a `message_unavailable` warning and reports `exhausted: false`, and a thread reports `incomplete: true` ([#406](https://github.com/fluxmailai/fluxmail/pull/406))
+
 ## [0.35.0] - 2026-12-09
 
 ### Changed
