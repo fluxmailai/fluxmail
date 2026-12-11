@@ -13,6 +13,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import PostalMime, { type Address as PostalAddress } from 'postal-mime';
 import {
   EmailError,
+  isEmailError,
   findByFolderName,
   FolderDeleteRefusedError,
   folderHasMessages,
@@ -965,7 +966,19 @@ class UnreadableMessageError extends EmailError {
       'provider_unavailable',
       "Fluxmail couldn't read this message. The mail server's reply for it was invalid.",
       undefined,
-      { provider: 'imap', phase: 'fetch', reason: 'invalid_response' },
+      { provider: 'imap', phase: 'fetch', reason: 'message_unreadable' },
+    );
+  }
+}
+
+/** A draft the server saved, whose copy Fluxmail can't read back because the server's reply for it is invalid. */
+class UnreadableSavedDraftError extends EmailError {
+  constructor() {
+    super(
+      'provider_unavailable',
+      "The draft was saved, but Fluxmail couldn't read it back. The mail server's reply for it was invalid.",
+      { draftSaved: true },
+      { provider: 'imap', phase: 'fetch', reason: 'message_unreadable' },
     );
   }
 }
@@ -2855,7 +2868,17 @@ export class ImapProvider implements EmailProvider {
 
   async createDraft(input: DraftInput): Promise<Message> {
     const location = await this.appendDraft(await this.compose(input), `draft_${randomBytes(9).toString('base64url')}`);
-    return this.fetchLocation(location, true);
+    return this.readSavedDraft(location);
+  }
+
+  /** Read back a draft the server has saved, so a failed read doesn't look like a failed save. */
+  private async readSavedDraft(location: ImapMessageLocation): Promise<Message> {
+    try {
+      return await this.fetchLocation(location, true);
+    } catch (error) {
+      if (isEmailError(error) && error.failure?.reason === 'message_unreadable') throw new UnreadableSavedDraftError();
+      throw error;
+    }
   }
 
   async getDraft(draftId: string): Promise<Message> {
@@ -2903,7 +2926,7 @@ export class ImapProvider implements EmailProvider {
       stale.delete(replacement.uid);
       await client.messageDelete([...stale].join(','), { uid: true });
     });
-    return this.fetchLocation(replacement, true);
+    return this.readSavedDraft(replacement);
   }
 
   /**

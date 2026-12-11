@@ -424,7 +424,7 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
       mailbox[1]!.broken = 'row';
       await expect(test.provider.getMessage(listed.id)).rejects.toMatchObject({
         code: 'provider_unavailable',
-        failure: { provider: 'imap', phase: 'fetch', reason: 'invalid_response' },
+        failure: { provider: 'imap', phase: 'fetch', reason: 'message_unreadable' },
       });
       expect(test.store.rows.has(listed.id)).toBe(true);
     } finally {
@@ -472,7 +472,10 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
       expect(thread.incomplete).toBe(true);
       expect(test.store.rows.has(page.items[0]!.id)).toBe(true);
       mailbox[0]!.broken = 'row';
-      await expect(test.provider.getThread(threadId)).rejects.toMatchObject({ code: 'provider_unavailable' });
+      await expect(test.provider.getThread(threadId)).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { reason: 'message_unreadable' },
+      });
     } finally {
       await test.close();
     }

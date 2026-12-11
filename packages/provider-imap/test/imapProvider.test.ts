@@ -524,6 +524,30 @@ describe('ImapProvider message content that disappears mid-read', () => {
     expect(fake.messageDelete).toHaveBeenCalledExactlyOnceWith('9', { uid: true });
   });
 
+  it('says the draft was saved when the server sends an invalid reply for the saved copy', async () => {
+    const { provider, fake } = setup({});
+    // The saved copy at 20 answers a fetch of its UID alone and no other fetch, as a server whose replies for it
+    // can't be parsed looks to Fluxmail.
+    const fetchOne = fake.fetchOne.getMockImplementation()!;
+    fake.fetchOne.mockImplementation(async (uid: number, query: Record<string, unknown>) => {
+      if (uid !== 20) return fetchOne(uid, query);
+      return Object.keys(query).length === 1 && query.uid ? { uid } : false;
+    });
+    // Fetches that read the copy again without its ENVELOPE or BODYSTRUCTURE get no reply for it either.
+    Object.assign(fake, { fetch: vi.fn(async function* () {}) });
+    const savedDraft = {
+      code: 'provider_unavailable',
+      data: { draftSaved: true },
+      failure: { provider: 'imap', phase: 'fetch', reason: 'message_unreadable' },
+    };
+
+    await expect(provider.createDraft({ subject: 'Draft', body: { text: 'Body' } })).rejects.toMatchObject(savedDraft);
+    await expect(
+      provider.updateDraft('draft-1', { to: [{ email: 'you@example.com' }], body: { text: 'Updated' } }),
+    ).rejects.toMatchObject(savedDraft);
+    expect(fake.append).toHaveBeenCalledTimes(2);
+  });
+
   it('deletes copies of the old draft another mail app saved after it was read', async () => {
     const { provider, fake } = setup({});
     // The draft at 9 and a copy another mail app saved at 12 share the old Message-ID.
