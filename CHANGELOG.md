@@ -6,6 +6,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ### Fixed
 
+- [MCP / CLI / REST] List and read IMAP messages whose server reply has a malformed flag or arrival date. Fluxmail left these messages out of listings and failed to read them. A message whose flags still can't be read is listed as unread and not starred ([#410](https://github.com/fluxmailai/fluxmail/pull/410))
 - [MCP / CLI / REST] Say that trying again won't help when Fluxmail can't read an IMAP message because the mail server's reply for it is invalid. The `provider_unavailable` error now has its own message and `reason: "message_unreadable"`, and says when a draft was saved even though Fluxmail couldn't read it back. The CLI shows the new message without the reason ([#409](https://github.com/fluxmailai/fluxmail/pull/409))
 
 ## [0.35.1] - 2026-12-11
