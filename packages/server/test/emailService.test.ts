@@ -133,7 +133,11 @@ describe('EmailService bulk and content limits', () => {
   describe('on an IMAP account', () => {
     // Like the IMAP provider, rejects the whole batch before changing anything
     // when it has no stored location for one of the messages.
-    async function imapService(stored: string[], modify?: (ids: string[]) => Promise<void>) {
+    async function imapService(
+      stored: string[],
+      modify?: (ids: string[]) => Promise<void>,
+      { status = 'active', getMessage }: { status?: string; getMessage?: (id: string) => Promise<Message> } = {},
+    ) {
       const db = testDb();
       await new SqliteImapStateStore(db, 'acct_1').saveMany(
         stored.map((id, index) => ({
@@ -159,13 +163,17 @@ describe('EmailService bulk and content limits', () => {
           id: 'acct_1',
           provider: 'imap',
           email: 'me@example.com',
-          status: 'active',
+          status,
           capabilities: {},
         }),
-        getProvider: () => ({ modify: providerModify }),
+        getProvider: () => ({ modify: providerModify, getMessage }),
         markStatus: vi.fn(),
       };
-      return { service: new EmailService(registry as never, db), modify: providerModify };
+      return {
+        service: new EmailService(registry as never, db),
+        modify: providerModify,
+        markStatus: registry.markStatus,
+      };
     }
 
     it('changes the stored messages in one more call when one is unknown', async () => {
@@ -225,6 +233,49 @@ describe('EmailService bulk and content limits', () => {
         uncertainIds: ['a', 'b'],
       });
       expect(modify).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports each message when the stored ones are in the trash and one is unknown', async () => {
+      const getMessage = vi.fn(async (id: string) => ({
+        ...original,
+        id,
+        folder: { id: 'Trash', name: 'Trash', role: 'trash' as const },
+      }));
+      const { service } = await imapService(
+        ['a', 'b'],
+        async (ids) => {
+          if (ids.includes('gone')) throw new EmailError('not_found', 'One or more messages no longer exist');
+          throw new EmailError('invalid_request', 'Restore before archiving');
+        },
+        { getMessage },
+      );
+      await expect(service.modify('acct_1', ['gone', 'a', 'b'], 'archive')).resolves.toEqual({
+        action: 'archive',
+        succeededIds: [],
+        failed: [
+          { messageId: 'gone', code: 'not_found' },
+          { messageId: 'a', code: 'invalid_request' },
+          { messageId: 'b', code: 'invalid_request' },
+        ],
+        uncertainIds: [],
+      });
+      expect(getMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps the account marked for reconnection when the stored messages fail with expired access', async () => {
+      const { service, markStatus } = await imapService(
+        ['a', 'b'],
+        async (ids) => {
+          if (ids.includes('gone')) throw new EmailError('not_found', 'One or more messages no longer exist');
+          throw new EmailError('auth_expired', 'Reconnect');
+        },
+        { status: 'auth_error' },
+      );
+      await expect(service.modify('acct_1', ['gone', 'a', 'b'], 'trash')).resolves.toMatchObject({
+        failed: [{ messageId: 'gone', code: 'not_found' }],
+        uncertainIds: ['a', 'b'],
+      });
+      expect(markStatus).toHaveBeenLastCalledWith('acct_1', 'auth_error');
     });
 
     it('retries each message when every message is stored but the batch is still not found', async () => {

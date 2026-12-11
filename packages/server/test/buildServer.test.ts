@@ -2133,22 +2133,23 @@ describe('modify tools', () => {
 });
 
 describe('bulk modify failure telemetry', () => {
-  function serviceWith(modify: (ids: string[]) => Promise<void>): EmailService {
+  async function serviceWith(modify: (ids: string[]) => Promise<void>): Promise<EmailService> {
     const db = openDb(':memory:');
     db.insert(accounts)
       .values({ id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', createdAt: Date.now() })
       .run();
     // Fluxmail has listed both messages, so a rejection names something else about them.
     const store = new SqliteImapStateStore(db, 'acct_1');
-    for (const [index, id] of ['private-m1', 'private-m2'].entries())
-      void store.save({
+    await store.saveMany(
+      ['private-m1', 'private-m2'].map((id, index) => ({
         id,
         accountId: 'acct_1',
         mailboxPath: 'INBOX',
         uidValidity: '1',
         uid: index + 1,
         threadId: id,
-      });
+      })),
+    );
     const account = { id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', capabilities: {} };
     const registry = {
       resolveAccountId: () => 'acct_1',
@@ -2166,7 +2167,7 @@ describe('bulk modify failure telemetry', () => {
       env: {},
       client: { capture, shutdown: async () => undefined },
     });
-    const client = await connectMcp(serviceWith(modify), { permissions: ALL_MAIL_PERMISSION_POLICY, telemetry });
+    const client = await connectMcp(await serviceWith(modify), { permissions: ALL_MAIL_PERMISSION_POLICY, telemetry });
     try {
       const result = await client.callTool({
         name: 'move_emails',
