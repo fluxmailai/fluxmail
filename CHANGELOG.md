@@ -6,6 +6,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ### Fixed
 
+- [MCP / CLI / REST] Read IMAP attachments and message bodies whole when the mail server answers part of a download with more or less than Fluxmail asked for, as Yahoo Mail sometimes does. Fluxmail kept the first 64 KiB of such a part without an error, so `create_draft` could save a truncated copy of an attachment and `download_attachment` could return one. Fluxmail now reads the part again in one request, and fails with `provider_unavailable` if the second read doesn't start with the same bytes
 - [MCP / CLI / REST] List and read IMAP messages whose server reply has a malformed flag or arrival date. Fluxmail left these messages out of listings and failed to read them. A message whose flags still can't be read is listed as unread and not starred ([#410](https://github.com/fluxmailai/fluxmail/pull/410))
 - [MCP / CLI / REST] Say that trying again won't help when Fluxmail can't read an IMAP message because the mail server's reply for it is invalid. The `provider_unavailable` error now has its own message and `reason: "message_unreadable"`, and says when a draft was saved even though Fluxmail couldn't read it back. The CLI shows the new message without the reason ([#409](https://github.com/fluxmailai/fluxmail/pull/409))
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { describe, expect, it, vi } from 'vitest';
 import type { ImapFlow, ListResponse } from 'imapflow';
@@ -99,7 +99,7 @@ function attachmentProvider(size: number, chunks: Buffer[], encoding = 'binary')
 
 describe('ImapProvider streamed attachment downloads', () => {
   it('keeps the folder locked until the stream is read', async () => {
-    const { provider, release } = attachmentProvider(8, [Buffer.from('dat'), Buffer.from('a')]);
+    const { provider, release } = attachmentProvider(4, [Buffer.from('dat'), Buffer.from('a')]);
     const opened = await provider.getAttachmentStream('m1', 'part:1', { maxBytes: 10 });
     expect(opened.meta).toMatchObject({ id: 'part:1', filename: 'large.bin' });
     // The structure gives the transfer size, so the decoded length isn't promised.
@@ -113,6 +113,38 @@ describe('ImapProvider streamed attachment downloads', () => {
     const { provider, release } = attachmentProvider(8, [Buffer.from('data'), Buffer.from('more')]);
     const opened = await provider.getAttachmentStream('m1', 'part:1');
     await opened.content.cancel();
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+  });
+
+  it('reads a part again when its download ends short of its size, and keeps the folder until then', async () => {
+    const { provider, download, release } = attachmentProvider(8, [Buffer.from('datadata')]);
+    download.mockResolvedValueOnce({
+      meta: { contentType: 'application/octet-stream', encoding: 'binary' },
+      content: Readable.from([Buffer.from('dat')]),
+    });
+    const opened = await provider.getAttachmentStream('m1', 'part:1');
+    await expect(readAttachmentStream(opened.content)).resolves.toEqual(Buffer.from('datadata'));
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(download.mock.calls[1]![2]).toMatchObject({ chunkSize: 32 * 1024 * 1024 });
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+  });
+
+  it('stops reading a part again when the reader cancels', async () => {
+    const { provider, download, release } = attachmentProvider(8, []);
+    const again = new PassThrough();
+    again.write(Buffer.from('datad'));
+    download
+      .mockResolvedValueOnce({
+        meta: { contentType: 'application/octet-stream', encoding: 'binary' },
+        content: Readable.from([Buffer.from('dat')]),
+      })
+      .mockResolvedValueOnce({ meta: { contentType: 'application/octet-stream', encoding: 'binary' }, content: again });
+    const opened = await provider.getAttachmentStream('m1', 'part:1');
+    const reader = opened.content.getReader();
+    // The first download's few bytes wait for its end, so the reader gets them from the second read.
+    expect(Buffer.from((await reader.read()).value!)).toEqual(Buffer.from('datad'));
+    await reader.cancel();
+    await vi.waitFor(() => expect(again.destroyed).toBe(true));
     await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
   });
 
@@ -138,10 +170,10 @@ describe('ImapProvider streamed attachment downloads', () => {
 
   it('decodes a part the server returned with the wrong header before streaming it', async () => {
     const { provider, download } = attachmentProvider(0, [], 'base64');
-    download.mockResolvedValue({
+    download.mockImplementation(async () => ({
       meta: { contentType: 'multipart/related' },
       content: Readable.from([Buffer.from(Buffer.alloc(8, 1).toString('base64'))]),
-    });
+    }));
     const opened = await provider.getAttachmentStream('m1', '1', { maxBytes: 10 });
     expect(opened.byteLength).toBe(8);
     await expect(readAttachmentStream(opened.content)).resolves.toEqual(Buffer.alloc(8, 1));
@@ -218,14 +250,15 @@ describe('ImapProvider attachment limits', () => {
       code: 'invalid_request',
       data: { sizeBytes: 11, maxBytes: 10 },
     });
-    // A stream past the encoded limit stops early and reports the decoded size read.
+    // A stream past the encoded limit stops early and reports the decoded size read. The download holds its last
+    // 64 bytes back until it ends, so 336 of the 400 base64 characters were read.
     download.mockResolvedValue({
       meta: { contentType: 'multipart/related' },
       content: Readable.from([Buffer.from(Buffer.alloc(300, 1).toString('base64')), Buffer.from('AQEB')]),
     });
     await expect(provider.getAttachment('m1', '1', { maxBytes: 10 })).rejects.toMatchObject({
       code: 'invalid_request',
-      data: { sizeBytes: 300, maxBytes: 10 },
+      data: { sizeBytes: 252, maxBytes: 10 },
     });
   });
 
