@@ -2207,7 +2207,9 @@ describe('ImapProvider connection and pagination state', () => {
 
     const page = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 2 });
     expect(page.items.map((message) => message.subject)).toEqual(['INBOX-5', 'INBOX-3']);
-    expect(fetch.mock.calls.map((call) => call[0])).toEqual(['5,4,3', '2']);
+    // The second fetch asks whether the folder still holds the UID that came back empty.
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual(['5,4,3', '4', '2']);
+    expect(fetch.mock.calls[1]![1]).toEqual({ uid: true });
     const next = await provider.listMessages({ folder: 'INBOX' }, { pageSize: 2, pageToken: page.nextPageToken });
     expect(next.items.map((message) => message.subject)).toEqual(['INBOX-2', 'INBOX-1']);
   });
@@ -2754,7 +2756,8 @@ describe('ImapProvider reply threading', () => {
     expect(raw).toMatch(/^References: <older@example.com> <root@example.com>$/im);
     expect(raw).toMatch(/^Subject: Re: Original$/im);
     expect(fake.download).not.toHaveBeenCalled();
-    expect(fake.fetchOne).toHaveBeenCalledTimes(replaced ? 2 : 1);
+    // A UID that answers nothing is asked for once more, in case only its reply couldn't be read.
+    expect(fake.fetchOne).toHaveBeenCalledTimes(replaced ? 3 : 1);
     expect(fake.fetchOne).toHaveBeenCalledWith(replaced ? 8 : 7, expect.objectContaining({ headers: true }), {
       uid: true,
     });

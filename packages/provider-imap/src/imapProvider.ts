@@ -212,7 +212,10 @@ interface Cursor {
    * this token searches as any other.
    */
   retry?: true;
-  /** An earlier page left out a folder it couldn't open, so the search can't be exhausted. */
+  /**
+   * An earlier page left out a folder it couldn't open or a message it couldn't read, so the search can't be
+   * exhausted.
+   */
   skipped?: true;
   /** No folder opened on the pages before, so a search that opens none of the rest fails. */
   noneOpened?: true;
@@ -876,6 +879,132 @@ function uidSetMatcher(set: string): (uid: number) => boolean {
     return [Math.min(bounds[0]!, bounds[1]!), Math.max(bounds[0]!, bounds[1]!)] as const;
   });
   return (uid) => ranges.some(([lower, upper]) => uid >= lower && uid <= upper);
+}
+
+/** The headers an ENVELOPE's fields come from. */
+const ENVELOPE_HEADER_NAMES = ['Date', 'Subject', 'From', 'Sender', 'Reply-To', 'To', 'Cc', 'Bcc'];
+
+/** A parsed header's addresses as an ENVELOPE lists them. A group gives its members. */
+function envelopeAddresses(values: PostalAddress[] | PostalAddress | undefined): MessageEnvelopeObject['from'] {
+  const list = postalAddresses(values).map(({ name, email }) => ({ ...(name ? { name } : {}), address: email }));
+  return list.length ? list : undefined;
+}
+
+/** The fields of an ENVELOPE, read from the message's own headers. Headers that can't be parsed give none. */
+async function envelopeFromHeaders(raw: Buffer): Promise<MessageEnvelopeObject> {
+  const parsed = await PostalMime.parse(raw, POSTAL_OPTIONS).catch(() => undefined);
+  if (!parsed) return {};
+  const date = parsed.date ? new Date(parsed.date) : undefined;
+  const fields: MessageEnvelopeObject = {
+    date: date && !Number.isNaN(date.getTime()) ? date : undefined,
+    subject: parsed.subject,
+    messageId: parsed.messageId,
+    inReplyTo: parsed.inReplyTo,
+    from: envelopeAddresses(parsed.from),
+    sender: envelopeAddresses(parsed.sender),
+    replyTo: envelopeAddresses(parsed.replyTo),
+    to: envelopeAddresses(parsed.to),
+    cc: envelopeAddresses(parsed.cc),
+    bcc: envelopeAddresses(parsed.bcc),
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+/** The replies to a UID FETCH, by UID. */
+async function fetchRows(
+  client: ImapFlow,
+  uids: number[],
+  query: Parameters<ImapFlow['fetch']>[1],
+): Promise<Map<number, FetchMessageObject>> {
+  const rows = new Map<number, FetchMessageObject>();
+  for await (const message of client.fetch(uids.join(','), query, { uid: true })) rows.set(message.uid, message);
+  return rows;
+}
+
+/**
+ * Reads again messages the folder holds that a fetch of list metadata returned nothing for. A server's
+ * reply for a message can break IMAP's syntax, as iCloud's does when an ENVELOPE holds a quote it didn't
+ * escape. The reply can't be parsed, so the message looks deleted. Here it is fetched without an ENVELOPE,
+ * and its fields come from its headers instead, which arrive as a literal whatever they hold. A message
+ * whose BODYSTRUCTURE can't be parsed either is read without it, and lists no attachments. unreadable has
+ * the UIDs that still gave no reply with headers.
+ */
+async function recoverMetadata(
+  client: ImapFlow,
+  held: number[],
+  headers: true | string[],
+): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: number[] }> {
+  const messages = new Map<number, FetchMessageObject>();
+  let unreadable = held;
+  const names = headers === true ? true : [...ENVELOPE_HEADER_NAMES, ...headers];
+  for (const bodyStructure of [true, false]) {
+    if (!unreadable.length) break;
+    const rows = await fetchRows(client, unreadable, {
+      flags: true,
+      internalDate: true,
+      bodyStructure,
+      headers: names,
+    });
+    for (const uid of unreadable) {
+      const row = rows.get(uid);
+      if (!row?.headers) continue;
+      row.envelope = await envelopeFromHeaders(row.headers);
+      messages.set(uid, row);
+    }
+    unreadable = unreadable.filter((uid) => !messages.has(uid));
+  }
+  return { messages, unreadable };
+}
+
+/** The folder holds the message, but none of the mail server's replies for it could be parsed. */
+class UnreadableMessageError extends EmailError {
+  constructor() {
+    super(
+      'provider_unavailable',
+      "Fluxmail couldn't read this message. The mail server's reply for it was invalid.",
+      undefined,
+      { provider: 'imap', phase: 'fetch', reason: 'invalid_response' },
+    );
+  }
+}
+
+/**
+ * One message's list metadata, or nothing once the message is gone. A message whose reply couldn't be
+ * parsed is read as recoverMetadata describes.
+ */
+async function fetchMetadata(
+  client: ImapFlow,
+  uid: number,
+  headers: true | string[],
+): Promise<FetchMessageObject | undefined> {
+  const fetched = await client.fetchOne(uid, { ...LIST_FETCH, headers }, { uid: true });
+  if (fetched) return fetched;
+  if (!(await client.fetchOne(uid, { uid: true }, { uid: true }))) return undefined;
+  const { messages, unreadable } = await recoverMetadata(client, [uid], headers);
+  if (unreadable.length) throw new UnreadableMessageError();
+  return messages.get(uid);
+}
+
+/**
+ * A message's BODYSTRUCTURE for reading an attachment. A message whose BODYSTRUCTURE can't be parsed
+ * comes back without one, so its attachments are read from the whole message instead of it looking deleted.
+ */
+async function fetchStructure(client: ImapFlow, uid: number): Promise<FetchMessageObject | false> {
+  return (
+    (await client.fetchOne(uid, { bodyStructure: true }, { uid: true })) ||
+    (await client.fetchOne(uid, { uid: true }, { uid: true }))
+  );
+}
+
+function messagesUnavailable(path: string, count: number): SearchDiagnostic {
+  return {
+    code: 'message_unavailable',
+    severity: 'warning',
+    message:
+      count === 1
+        ? `Fluxmail couldn't read a message in the folder "${path}", so this result leaves it out. The mail server's reply for it was invalid.`
+        : `Fluxmail couldn't read ${count} messages in the folder "${path}", so this result leaves them out. The mail server's replies for them were invalid.`,
+  };
 }
 
 function isoDate(value: Date | string | undefined): string {
@@ -1885,6 +2014,8 @@ export class ImapProvider implements EmailProvider {
     const closes = this.closes;
     let foldersSkipped = 0;
     let skipped: EmailError | undefined;
+    // Messages this page's folders hold that the server gave no readable reply for.
+    let unreadable = 0;
     let incompleteReason: 'scan_limit' | 'time_limit' | undefined;
     const diagnostics: SearchDiagnostic[] = [];
     const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
@@ -1917,6 +2048,7 @@ export class ImapProvider implements EmailProvider {
             }
             // Set when the folder is searched in UID ranges, so its next page starts at this page's pace.
             let span: number | undefined;
+            let unreadableHere = 0;
             const resumeAt = (uid: number): Cursor => ({
               v: 3,
               hash,
@@ -2008,7 +2140,9 @@ export class ImapProvider implements EmailProvider {
                   batchEnd = index + Math.min(wanted, 1_000 - inspectedCandidates, uids.length - index);
                   const batchUids = uids.slice(index, batchEnd);
                   const fetchStarted = Date.now();
-                  batch = await this.fetchBatch(client, batchUids);
+                  const fetchedBatch = await this.fetchBatch(client, batchUids);
+                  batch = fetchedBatch.messages;
+                  unreadableHere += fetchedBatch.unreadable;
                   msPerCandidate = Math.max(0, Date.now() - fetchStarted) / batchUids.length;
                   stored = await this.findStoredLocations(path, uidValidity, [...batch.keys()]);
                 }
@@ -2125,6 +2259,10 @@ export class ImapProvider implements EmailProvider {
               await readCandidates((found ?? []).sort((a, b) => b - a));
             };
             await searchFolder();
+            if (unreadableHere) {
+              unreadable += unreadableHere;
+              diagnostics.push(messagesUnavailable(path, unreadableHere));
+            }
             await this.saveLocations(pendingSaves);
           },
           searchClient,
@@ -2156,7 +2294,7 @@ export class ImapProvider implements EmailProvider {
     // the folder limit or its deadline goes on from the next folder.
     const noneOpened = !foldersScanned && (!page?.pageToken || cursor.noneOpened === true);
     if (skipped && noneOpened && !nextCursor) throw skipped;
-    const anySkipped = foldersSkipped > 0 || cursor.skipped === true;
+    const anySkipped = foldersSkipped > 0 || unreadable > 0 || cursor.skipped === true;
     if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true, ...(noneOpened ? { noneOpened } : {}) };
 
     const out: MessageSearchPage = {
@@ -2208,16 +2346,33 @@ export class ImapProvider implements EmailProvider {
     }
   }
 
-  /** Fetches list metadata for several UIDs with one UID FETCH. Expunged UIDs are absent. */
-  private async fetchBatch(client: ImapFlow, uids: number[]): Promise<Map<number, FetchMessageObject>> {
-    const fetched = new Map<number, FetchMessageObject>();
-    if (!uids.length) return fetched;
-    await imapStep('fetch', async () => {
+  /**
+   * Fetches list metadata for several UIDs with one UID FETCH. Expunged UIDs are absent. A message the
+   * fetch returned nothing for is read as recoverMetadata describes, and unreadable counts the ones the
+   * folder holds that couldn't be read that way either.
+   */
+  private async fetchBatch(
+    client: ImapFlow,
+    uids: number[],
+  ): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: number }> {
+    const messages = new Map<number, FetchMessageObject>();
+    if (!uids.length) return { messages, unreadable: 0 };
+    return imapStep('fetch', async () => {
       for await (const message of client.fetch(uids.join(','), LIST_FETCH, { uid: true })) {
-        fetched.set(message.uid, message);
+        messages.set(message.uid, message);
       }
+      const missing = uids.filter((uid) => !messages.has(uid));
+      if (!missing.length) return { messages, unreadable: 0 };
+      // An expunged UID answers nothing here either, and is left out as before.
+      const held = await fetchRows(client, missing, { uid: true });
+      const recovered = await recoverMetadata(
+        client,
+        missing.filter((uid) => held.has(uid)),
+        HEADER_NAMES,
+      );
+      for (const [uid, message] of recovered.messages) messages.set(uid, message);
+      return { messages, unreadable: recovered.unreadable.length };
     });
-    return fetched;
   }
 
   /** Looks up stored locations for a batch, or returns undefined when the store can only look up one at a time. */
@@ -2365,18 +2520,7 @@ export class ImapProvider implements EmailProvider {
         client,
         location,
         uidValidity,
-        (uid) =>
-          client.fetchOne(
-            uid,
-            {
-              envelope: true,
-              flags: true,
-              internalDate: true,
-              bodyStructure: true,
-              headers: includeHeaders ? true : HEADER_NAMES,
-            },
-            { uid: true },
-          ),
+        (uid) => fetchMetadata(client, uid, includeHeaders ? true : HEADER_NAMES),
         async ({ location: current, fetched }) => {
           // A reply with only flags, as for a message being expunged, is not the message.
           if (!fetched.envelope) throw changedMidReadError();
@@ -2497,7 +2641,7 @@ export class ImapProvider implements EmailProvider {
   /**
    * Searches the account's folders for messages that refer to the thread's messages, and stores them in the
    * thread, until no new identifiers turn up. Returns true when the deadline stopped the search first, or a
-   * folder couldn't be opened.
+   * folder couldn't be opened or a message couldn't be read.
    */
   private async searchThreadFolders(
     id: string,
@@ -2513,6 +2657,7 @@ export class ImapProvider implements EmailProvider {
     const searched = new Set<string>();
     const closes = this.closes;
     let incomplete = false;
+    let messageLeftOut = false;
     const pastDeadline = () => {
       if (deadlineAt !== undefined && Date.now() >= deadlineAt) incomplete = true;
       return incomplete;
@@ -2566,11 +2711,12 @@ export class ImapProvider implements EmailProvider {
                 if (existing.threadId !== id) await this.options.store.save({ ...existing, threadId: id });
                 continue;
               }
-              const fetched = await client.fetchOne(
-                uid,
-                { envelope: true, flags: true, internalDate: true, bodyStructure: true, headers: HEADER_NAMES },
-                { uid: true },
-              );
+              // A message that can't be read stays out of the thread, which is then incomplete.
+              const fetched = await fetchMetadata(client, uid, HEADER_NAMES).catch((error: unknown) => {
+                if (!(error instanceof UnreadableMessageError)) throw error;
+                messageLeftOut = true;
+                return undefined;
+              });
               if (fetched) await this.toMessage(client, path, uidValidity, fetched, { threadId: id });
             }
           });
@@ -2584,7 +2730,7 @@ export class ImapProvider implements EmailProvider {
       // the next pass starts from what is stored now.
       locations = await this.options.store.listByThreadId(id);
     }
-    return incomplete || unreadable.size > 0;
+    return incomplete || messageLeftOut || unreadable.size > 0;
   }
 
   private async threadingFor(input: DraftInput): Promise<{ input: DraftInput; headers?: ThreadingHeaders }> {
@@ -3056,7 +3202,7 @@ export class ImapProvider implements EmailProvider {
         client,
         location,
         uidValidity,
-        (uid) => client.fetchOne(uid, { bodyStructure: true }, { uid: true }),
+        (uid) => fetchStructure(client, uid),
         (current) => this.readAttachment(client, current.location.uid, current.fetched, attachmentId, opts),
       );
       if (!result) throw new EmailError('not_found', `No message with id "${messageId}"`);
@@ -3085,7 +3231,7 @@ export class ImapProvider implements EmailProvider {
         client,
         location,
         uidValidity,
-        (uid) => client.fetchOne(uid, { bodyStructure: true }, { uid: true }),
+        (uid) => fetchStructure(client, uid),
         (current) => this.openAttachment(client, current.location.uid, current.fetched, attachmentId, opts),
       );
       if (!result) throw new EmailError('not_found', `No message with id "${messageId}"`);
