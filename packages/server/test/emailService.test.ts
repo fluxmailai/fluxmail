@@ -16,6 +16,7 @@ import { eq } from 'drizzle-orm';
 import { createScheduledSend, listScheduledSends } from '../src/storage/scheduledSends.js';
 import { FULL_PERMISSION_POLICY, permissionPolicyForProfile, type PermissionPolicy } from '../src/permissions.js';
 import { listConfiguredSendAs, replaceConfiguredSendAs } from '../src/storage/sendAs.js';
+import { SqliteImapStateStore } from '../src/storage/imapState.js';
 
 function testDb(): FluxmailDb {
   const db = openDb(':memory:');
@@ -128,6 +129,168 @@ describe('EmailService bulk and content limits', () => {
     };
     return new EmailService(registry as never, testDb(), undefined, undefined, attachmentLimit);
   }
+
+  describe('on an IMAP account', () => {
+    // Like the IMAP provider, rejects the whole batch before changing anything
+    // when it has no stored location for one of the messages.
+    async function imapService(
+      stored: string[],
+      modify?: (ids: string[]) => Promise<void>,
+      { status = 'active', getMessage }: { status?: string; getMessage?: (id: string) => Promise<Message> } = {},
+    ) {
+      const db = testDb();
+      await new SqliteImapStateStore(db, 'acct_1').saveMany(
+        stored.map((id, index) => ({
+          id,
+          accountId: 'acct_1',
+          mailboxPath: 'INBOX',
+          uidValidity: '1',
+          uid: index + 1,
+          threadId: `t_${id}`,
+        })),
+      );
+      const known = new Set(stored);
+      const providerModify = vi.fn(
+        modify ??
+          (async (ids: string[]) => {
+            if (ids.some((id) => !known.has(id)))
+              throw new EmailError('not_found', 'One or more messages no longer exist');
+          }),
+      );
+      const registry = {
+        resolveAccountId: () => 'acct_1',
+        getAccount: () => ({
+          id: 'acct_1',
+          provider: 'imap',
+          email: 'me@example.com',
+          status,
+          capabilities: {},
+        }),
+        getProvider: () => ({ modify: providerModify, getMessage }),
+        markStatus: vi.fn(),
+      };
+      return {
+        service: new EmailService(registry as never, db),
+        modify: providerModify,
+        markStatus: registry.markStatus,
+      };
+    }
+
+    it('changes the stored messages in one more call when one is unknown', async () => {
+      const stored = Array.from({ length: 83 }, (_, index) => `m${index}`);
+      const { service, modify } = await imapService(stored);
+      await expect(
+        service.modify('acct_1', [...stored.slice(0, 40), 'gone', ...stored.slice(40)], 'trash'),
+      ).resolves.toEqual({
+        action: 'trash',
+        succeededIds: stored,
+        failed: [{ messageId: 'gone', code: 'not_found' }],
+        uncertainIds: [],
+      });
+      expect(modify).toHaveBeenCalledTimes(2);
+      expect(modify).toHaveBeenLastCalledWith(stored, 'trash');
+    });
+
+    it('makes no change when no message is stored', async () => {
+      const { service, modify } = await imapService([]);
+      await expect(service.modify('acct_1', ['a', 'b'], 'archive')).resolves.toEqual({
+        action: 'archive',
+        succeededIds: [],
+        failed: [
+          { messageId: 'a', code: 'not_found' },
+          { messageId: 'b', code: 'not_found' },
+        ],
+        uncertainIds: [],
+      });
+      expect(modify).toHaveBeenCalledOnce();
+    });
+
+    it('changes the one stored message left after the unknown ones', async () => {
+      const { service, modify } = await imapService(['a']);
+      await expect(service.modify('acct_1', ['gone', 'a'], 'markRead')).resolves.toEqual({
+        action: 'markRead',
+        succeededIds: ['a'],
+        failed: [{ messageId: 'gone', code: 'not_found' }],
+        uncertainIds: [],
+      });
+      expect(modify.mock.calls).toEqual([
+        [['gone', 'a'], 'markRead'],
+        [['a'], 'markRead'],
+      ]);
+    });
+
+    it('leaves only the stored messages uncertain when their change fails', async () => {
+      let calls = 0;
+      const { service, modify } = await imapService(['a', 'b'], async (ids) => {
+        if (++calls === 1 && ids.includes('gone'))
+          throw new EmailError('not_found', 'One or more messages no longer exist');
+        throw new EmailError('provider_unavailable', 'socket closed');
+      });
+      await expect(service.modify('acct_1', ['a', 'gone', 'b'], 'trash')).resolves.toEqual({
+        action: 'trash',
+        succeededIds: [],
+        failed: [{ messageId: 'gone', code: 'not_found' }],
+        uncertainIds: ['a', 'b'],
+      });
+      expect(modify).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports each message when the stored ones are in the trash and one is unknown', async () => {
+      const getMessage = vi.fn(async (id: string) => ({
+        ...original,
+        id,
+        folder: { id: 'Trash', name: 'Trash', role: 'trash' as const },
+      }));
+      const { service } = await imapService(
+        ['a', 'b'],
+        async (ids) => {
+          if (ids.includes('gone')) throw new EmailError('not_found', 'One or more messages no longer exist');
+          throw new EmailError('invalid_request', 'Restore before archiving');
+        },
+        { getMessage },
+      );
+      await expect(service.modify('acct_1', ['gone', 'a', 'b'], 'archive')).resolves.toEqual({
+        action: 'archive',
+        succeededIds: [],
+        failed: [
+          { messageId: 'gone', code: 'not_found' },
+          { messageId: 'a', code: 'invalid_request' },
+          { messageId: 'b', code: 'invalid_request' },
+        ],
+        uncertainIds: [],
+      });
+      expect(getMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps the account marked for reconnection when the stored messages fail with expired access', async () => {
+      const { service, markStatus } = await imapService(
+        ['a', 'b'],
+        async (ids) => {
+          if (ids.includes('gone')) throw new EmailError('not_found', 'One or more messages no longer exist');
+          throw new EmailError('auth_expired', 'Reconnect');
+        },
+        { status: 'auth_error' },
+      );
+      await expect(service.modify('acct_1', ['gone', 'a', 'b'], 'trash')).resolves.toMatchObject({
+        failed: [{ messageId: 'gone', code: 'not_found' }],
+        uncertainIds: ['a', 'b'],
+      });
+      expect(markStatus).toHaveBeenLastCalledWith('acct_1', 'auth_error');
+    });
+
+    it('retries each message when every message is stored but the batch is still not found', async () => {
+      const { service, modify } = await imapService(['a', 'expunged'], async (ids) => {
+        if (ids.includes('expunged')) throw new EmailError('not_found', 'Missing');
+      });
+      await expect(service.modify('acct_1', ['a', 'expunged'], 'trash')).resolves.toEqual({
+        action: 'trash',
+        succeededIds: ['a'],
+        failed: [{ messageId: 'expunged', code: 'not_found' }],
+        uncertainIds: [],
+      });
+      expect(modify).toHaveBeenCalledTimes(3);
+    });
+  });
 
   it('deduplicates IDs, continues after failures, and reports ambiguous changes', async () => {
     let active = 0;

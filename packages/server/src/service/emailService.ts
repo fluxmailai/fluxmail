@@ -54,6 +54,7 @@ import { SearchCursorCodec } from '@fluxmail/core/search-cursor';
 import type { AccountRegistry } from '../accounts/registry.js';
 import { assertWithinQuota, checkLicenseState, type Entitlements } from '../licensing/entitlements.js';
 import type { FluxmailDb } from '../storage/db.js';
+import { SqliteImapStateStore } from '../storage/imapState.js';
 import { listMembers } from '../storage/members.js';
 import type { Principal } from '../auth.js';
 import { canAccessAccount, canAdminister, canSeeAccountMetadata } from '../authorization.js';
@@ -1775,65 +1776,97 @@ export class EmailService {
         if (isEmailError(error)) error.failure = { provider: account.provider, ...error.failure };
         cause = error;
       };
-      // Providers batch most actions, so try every message in one call first.
-      if (unique.length > 1 && action !== 'delete') {
-        try {
-          await provider.modify(unique, action);
-          return { action, succeededIds: unique, failed: [], uncertainIds: [] };
-        } catch (error) {
-          // Providers raise these rejections while checking the messages, before
-          // changing any. Every action except delete is idempotent, so the messages
-          // can be retried one at a time to learn which were rejected. After any
-          // other failure the batch may have changed some messages already.
-          await rejectForFolders(provider, action, error, account);
-          if (!isEmailError(error) || !BATCH_REJECTIONS_TO_RETRY.has(error.code)) {
-            authExpired = isEmailError(error) && error.code === 'auth_expired';
-            recordCause(error);
-            return { action, succeededIds: [], failed: [], uncertainIds: unique };
-          }
-        }
-      }
-      const outcomes: Array<'succeeded' | { code: string } | 'uncertain'> = Array.from(
-        { length: unique.length },
-        () => 'uncertain',
-      );
-      const causes: unknown[] = [];
-      let next = 0;
-      const worker = async () => {
-        for (;;) {
-          const index = next++;
-          if (index >= unique.length) return;
+      // Changes these messages. A part of the call's messages never fails the whole change for reasons
+      // only its own messages share.
+      const change = async (unique: string[], part: boolean): Promise<ModifyResult> => {
+        // Providers batch most actions, so try every message in one call first.
+        if (unique.length > 1 && action !== 'delete') {
           try {
-            await provider.modify([unique[index]!], action);
-            outcomes[index] = 'succeeded';
+            await provider.modify(unique, action);
+            return { action, succeededIds: unique, failed: [], uncertainIds: [] };
           } catch (error) {
-            // A single message had no batch call to check the folders after.
-            if (unique.length === 1) await rejectForFolders(provider, action, error, account);
-            causes[index] = error;
-            outcomes[index] = isDefiniteDeliveryFailure(error)
-              ? { code: isEmailError(error) ? error.code : 'internal' }
-              : 'uncertain';
+            // Providers raise these rejections while checking the messages, before
+            // changing any. Every action except delete is idempotent, so the messages
+            // can be retried one at a time to learn which were rejected. After any
+            // other failure the batch may have changed some messages already.
+            await rejectForFolders(provider, action, error, account);
+            if (!isEmailError(error) || !BATCH_REJECTIONS_TO_RETRY.has(error.code)) {
+              authExpired = isEmailError(error) && error.code === 'auth_expired';
+              recordCause(error);
+              return { action, succeededIds: [], failed: [], uncertainIds: unique };
+            }
+            // An IMAP account refuses the whole batch, before it changes anything, when Fluxmail has no
+            // location for one of its messages, and each IMAP change on its own lists the folders, opens
+            // one and searches it again. So those messages fail as not found, and the rest change
+            // together in one more call, as part of this one.
+            const stored =
+              error.code === 'not_found' && account.provider === 'imap'
+                ? new SqliteImapStateStore(this.db, resolvedId).storedIds(unique)
+                : undefined;
+            if (stored && stored.size < unique.length) {
+              const rest = stored.size
+                ? await change(
+                    unique.filter((id) => stored.has(id)),
+                    true,
+                  )
+                : undefined;
+              const failed = new Map(rest?.failed.map((failure) => [failure.messageId, failure.code]));
+              if (cause === undefined) recordCause(error);
+              return {
+                action,
+                succeededIds: rest?.succeededIds ?? [],
+                failed: unique.flatMap((messageId) => {
+                  const code = stored.has(messageId) ? failed.get(messageId) : 'not_found';
+                  return code === undefined ? [] : [{ messageId, code }];
+                }),
+                uncertainIds: rest?.uncertainIds ?? [],
+              };
+            }
           }
         }
+        const outcomes: Array<'succeeded' | { code: string } | 'uncertain'> = Array.from(
+          { length: unique.length },
+          () => 'uncertain',
+        );
+        const causes: unknown[] = [];
+        let next = 0;
+        const worker = async () => {
+          for (;;) {
+            const index = next++;
+            if (index >= unique.length) return;
+            try {
+              await provider.modify([unique[index]!], action);
+              outcomes[index] = 'succeeded';
+            } catch (error) {
+              // A single message had no batch call to check the folders after.
+              if (unique.length === 1 && !part) await rejectForFolders(provider, action, error, account);
+              causes[index] = error;
+              outcomes[index] = isDefiniteDeliveryFailure(error)
+                ? { code: isEmailError(error) ? error.code : 'internal' }
+                : 'uncertain';
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, unique.length) }, () => worker()));
+        if (!part && outcomes.every((outcome) => typeof outcome === 'object' && outcome.code === 'invalid_request')) {
+          const first = causes[0];
+          await rejectTrashedSource(provider, action, unique, isEmailError(first) ? first.failure : undefined);
+        }
+        // An uncertain change says more about the account than a rejected message.
+        const uncertain = outcomes.indexOf('uncertain');
+        const problem = uncertain !== -1 ? uncertain : outcomes.findIndex((outcome) => typeof outcome === 'object');
+        if (problem !== -1) recordCause(causes[problem]);
+        return {
+          action,
+          succeededIds: unique.filter((_, index) => outcomes[index] === 'succeeded'),
+          failed: unique.flatMap((messageId, index) => {
+            const outcome = outcomes[index];
+            return typeof outcome === 'object' ? [{ messageId, code: outcome.code }] : [];
+          }),
+          uncertainIds: unique.filter((_, index) => outcomes[index] === 'uncertain'),
+        };
       };
-      await Promise.all(Array.from({ length: Math.min(4, unique.length) }, () => worker()));
-      if (outcomes.every((outcome) => typeof outcome === 'object' && outcome.code === 'invalid_request')) {
-        const first = causes[0];
-        await rejectTrashedSource(provider, action, unique, isEmailError(first) ? first.failure : undefined);
-      }
-      // An uncertain change says more about the account than a rejected message.
-      const uncertain = outcomes.indexOf('uncertain');
-      const problem = uncertain !== -1 ? uncertain : outcomes.findIndex((outcome) => typeof outcome === 'object');
-      if (problem !== -1) recordCause(causes[problem]);
-      return {
-        action,
-        succeededIds: unique.filter((_, index) => outcomes[index] === 'succeeded'),
-        failed: unique.flatMap((messageId, index) => {
-          const outcome = outcomes[index];
-          return typeof outcome === 'object' ? [{ messageId, code: outcome.code }] : [];
-        }),
-        uncertainIds: unique.filter((_, index) => outcomes[index] === 'uncertain'),
-      };
+      return change(unique, false);
     });
     if (authExpired || result.failed.some(({ code }) => code === 'auth_expired')) {
       this.registry.markStatus(resolvedId, 'auth_error');

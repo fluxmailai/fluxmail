@@ -34,6 +34,19 @@ export class SqliteImapStateStore implements ImapStateStore {
     return row ? fromRow(row) : undefined;
   }
 
+  /** The IDs among these that the account has a stored location for. */
+  storedIds(ids: string[]): Set<string> {
+    if (!ids.length) return new Set();
+    return new Set(
+      this.db
+        .select({ id: imapMessages.id })
+        .from(imapMessages)
+        .where(and(eq(imapMessages.accountId, this.accountId), inArray(imapMessages.id, ids)))
+        .all()
+        .map((row) => row.id),
+    );
+  }
+
   async findByLocation(path: string, uidValidity: string, uid: number): Promise<ImapMessageLocation | undefined> {
     const row = this.db
       .select()

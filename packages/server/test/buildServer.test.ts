@@ -17,6 +17,7 @@ import { measureStep } from '../src/operationTiming.js';
 import { DeliveryCoordinator } from '../src/service/deliveryCoordinator.js';
 import { EmailService } from '../src/service/emailService.js';
 import { accounts, openDb } from '../src/storage/db.js';
+import { SqliteImapStateStore } from '../src/storage/imapState.js';
 import { buildMcpServer, MODIFY_TOOLS, toSendRequest, type McpServerOptions } from '../src/mcp/buildServer.js';
 import {
   ALL_MAIL_PERMISSION_POLICY,
@@ -2132,11 +2133,23 @@ describe('modify tools', () => {
 });
 
 describe('bulk modify failure telemetry', () => {
-  function serviceWith(modify: (ids: string[]) => Promise<void>): EmailService {
+  async function serviceWith(modify: (ids: string[]) => Promise<void>): Promise<EmailService> {
     const db = openDb(':memory:');
     db.insert(accounts)
       .values({ id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', createdAt: Date.now() })
       .run();
+    // Fluxmail has listed both messages, so a rejection names something else about them.
+    const store = new SqliteImapStateStore(db, 'acct_1');
+    await store.saveMany(
+      ['private-m1', 'private-m2'].map((id, index) => ({
+        id,
+        accountId: 'acct_1',
+        mailboxPath: 'INBOX',
+        uidValidity: '1',
+        uid: index + 1,
+        threadId: id,
+      })),
+    );
     const account = { id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', capabilities: {} };
     const registry = {
       resolveAccountId: () => 'acct_1',
@@ -2154,7 +2167,7 @@ describe('bulk modify failure telemetry', () => {
       env: {},
       client: { capture, shutdown: async () => undefined },
     });
-    const client = await connectMcp(serviceWith(modify), { permissions: ALL_MAIL_PERMISSION_POLICY, telemetry });
+    const client = await connectMcp(await serviceWith(modify), { permissions: ALL_MAIL_PERMISSION_POLICY, telemetry });
     try {
       const result = await client.callTool({
         name: 'move_emails',
