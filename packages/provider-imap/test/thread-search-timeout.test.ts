@@ -61,12 +61,13 @@ async function mailbox({ stalled, busyAfterStall = false }: { stalled: string[];
   const sockets = new Set<Socket>();
   const searched: string[] = [];
   let stalledOnce = false;
+  let recovered = false;
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
     socket.setEncoding('utf8');
-    if (busyAfterStall && stalledOnce) return;
+    if (busyAfterStall && stalledOnce && !recovered) return;
     socket.write('* OK [CAPABILITY IMAP4rev1] ready\r\n');
     let open: string | undefined;
     let buffered = '';
@@ -138,7 +139,11 @@ async function mailbox({ stalled, busyAfterStall = false }: { stalled: string[];
   });
   return {
     provider,
+    store,
     searched,
+    recover() {
+      recovered = true;
+    },
     async close() {
       await provider.close();
       for (const socket of sockets) socket.destroy();
@@ -185,6 +190,12 @@ describe('A thread search the mail server does not answer in time', () => {
       const thread = await test.provider.getThread('t1', { searchDeadlineAt: Date.now() + 30_000 });
       expect(subjects(thread.messages)).toEqual(['Synthetic INBOX']);
       expect(thread.incomplete).toBe(true);
+      // The reply it found but couldn't read leaves the thread, so a later page counts the same messages once the
+      // server answers again.
+      expect((await test.store.listByThreadId('t1')).map(({ id }) => id)).toEqual(['m1']);
+      test.recover();
+      const later = await test.provider.getThread('t1', { storedOnly: true, skipUnreadable: true });
+      expect(subjects(later.messages)).toEqual(['Synthetic INBOX']);
     } finally {
       await test.close();
     }

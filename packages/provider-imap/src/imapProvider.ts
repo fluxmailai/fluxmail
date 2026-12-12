@@ -2717,21 +2717,21 @@ export class ImapProvider implements EmailProvider {
     let locations = await this.options.store.listByThreadId(id);
     let incomplete = false;
     let searchStalled = false;
+    let joined = new Map<string, string | undefined>();
     if (!opts?.storedOnly) {
-      ({ incomplete, stalled: searchStalled } = await this.searchThreadFolders(
-        id,
-        locations,
-        opts?.searchDeadlineAt,
-        unreadablePaths,
-        leaveOut,
-      ));
+      ({
+        incomplete,
+        stalled: searchStalled,
+        joined,
+      } = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt, unreadablePaths, leaveOut));
       locations = await this.options.store.listByThreadId(id);
     }
     try {
       await fetchAll(locations);
     } catch (error) {
       // Replies the search found are read on a new connection, which a server still working on the search it
-      // didn't answer may not serve either. The thread then has the messages read so far.
+      // didn't answer may not serve either. The thread then has the messages read so far, and the ones it couldn't
+      // read leave it again, so later pages, which read the stored thread, count the same messages.
       if (
         !searchStalled ||
         !(error instanceof EmailError) ||
@@ -2740,6 +2740,15 @@ export class ImapProvider implements EmailProvider {
       )
         throw error;
       incomplete = true;
+      for (const [messageId, previousThreadId] of joined) {
+        if (byId.has(messageId)) continue;
+        if (previousThreadId === undefined) {
+          await this.options.store.remove(messageId);
+          continue;
+        }
+        const row = await this.options.store.findById(messageId);
+        if (row) await this.options.store.save({ ...row, threadId: previousThreadId });
+      }
     }
     const messages = [...byId.values()].filter((message) => !removed.has(message.id));
     if (!messages.length)
@@ -2753,7 +2762,8 @@ export class ImapProvider implements EmailProvider {
    * Searches the account's folders for messages that refer to the thread's messages, and stores them in the
    * thread, until no new identifiers turn up. It is incomplete when the deadline or a search the server didn't
    * answer in time stopped it first, or a folder couldn't be opened or a message couldn't be read. It stalled when
-   * a search got no answer in time.
+   * a search got no answer in time. `joined` maps each message it added to the thread to the thread it was in
+   * before, or to undefined when the search stored it first.
    */
   private async searchThreadFolders(
     id: string,
@@ -2763,8 +2773,9 @@ export class ImapProvider implements EmailProvider {
     unreadable: ReadonlySet<string>,
     /** Called for a folder the search can't open. */
     leaveOut: (path: string, error: EmailError) => void,
-  ): Promise<{ incomplete: boolean; stalled: boolean }> {
+  ): Promise<{ incomplete: boolean; stalled: boolean; joined: Map<string, string | undefined> }> {
     let locations = stored;
+    const joined = new Map<string, string | undefined>();
     const folders = await this.refreshFolders();
     const searched = new Set<string>();
     const closes = this.closes;
@@ -2823,7 +2834,10 @@ export class ImapProvider implements EmailProvider {
               if (pastDeadline()) return;
               const existing = await this.options.store.findByLocation(path, uidValidity, uid);
               if (existing) {
-                if (existing.threadId !== id) await this.options.store.save({ ...existing, threadId: id });
+                if (existing.threadId !== id) {
+                  if (!joined.has(existing.id)) joined.set(existing.id, existing.threadId);
+                  await this.options.store.save({ ...existing, threadId: id });
+                }
                 continue;
               }
               // A message that can't be read stays out of the thread, which is then incomplete.
@@ -2832,7 +2846,9 @@ export class ImapProvider implements EmailProvider {
                 messageLeftOut = true;
                 return undefined;
               });
-              if (fetched) await this.toMessage(client, path, uidValidity, fetched, { threadId: id });
+              if (!fetched) continue;
+              const message = await this.toMessage(client, path, uidValidity, fetched, { threadId: id });
+              if (!joined.has(message.id)) joined.set(message.id, undefined);
             }
           });
         } catch (error) {
@@ -2853,7 +2869,7 @@ export class ImapProvider implements EmailProvider {
       // the next pass starts from what is stored now.
       locations = await this.options.store.listByThreadId(id);
     }
-    return { incomplete: incomplete || messageLeftOut || unreadable.size > 0, stalled };
+    return { incomplete: incomplete || messageLeftOut || unreadable.size > 0, stalled, joined };
   }
 
   private async threadingFor(input: DraftInput): Promise<{ input: DraftInput; headers?: ThreadingHeaders }> {
