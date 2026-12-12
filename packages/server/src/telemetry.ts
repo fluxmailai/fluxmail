@@ -158,6 +158,25 @@ export function invalidArgumentTelemetryProperties(error: unknown): TelemetryPro
   }
 }
 
+/** Reasons a new mailbox's server check fails that point to the settings someone entered. */
+const SERVER_SETTINGS_REASONS = new Set(['connection_refused', 'tls_mismatch', 'tls_untrusted']);
+/** Network codes that point to the host someone entered: no such host, or a certificate issued for another name. */
+const SERVER_SETTINGS_IO_CODES = new Set(['ENOTFOUND', 'ERR_TLS_CERT_ALTNAME_INVALID']);
+
+/**
+ * A mailbox connection that failed its server check because of the host, port, security
+ * mode or certificate it was given. The person sees how to fix it, so the operation event
+ * records it without an `$exception`. A temporary DNS failure (EAI_AGAIN) still reports one.
+ */
+function isMailServerSettingsError(properties: TelemetryProperties): boolean {
+  if (properties.connection_stage !== 'provider_check' || properties.error_code !== 'provider_unavailable')
+    return false;
+  return (
+    SERVER_SETTINGS_REASONS.has(String(properties.failure_reason)) ||
+    SERVER_SETTINGS_IO_CODES.has(String(properties.io_code))
+  );
+}
+
 export interface Telemetry {
   capture(event: string, properties?: TelemetryProperties): void;
   /** Keep shutdown open until an in-flight operation records its final event. */
@@ -486,6 +505,7 @@ export function createTelemetry(options: {
           properties.outcome === 'error' &&
           // A replayed delivery repeats an outcome already reported when it was first attempted.
           properties.replayed !== true &&
+          !isMailServerSettingsError(properties) &&
           ['internal', 'provider_unavailable', 'request_timeout', 'uncertain', 'account_failure'].includes(
             String(properties.error_code),
           )
