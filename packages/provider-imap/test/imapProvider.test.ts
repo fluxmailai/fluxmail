@@ -571,6 +571,18 @@ describe('ImapProvider message content that disappears mid-read', () => {
     expect(fake.messageDelete).toHaveBeenCalledExactlyOnceWith('9', { uid: true });
   });
 
+  it('names the saved draft when reading it back times out', async () => {
+    const { provider, store } = setup({ downloads: ['closed'] });
+
+    const error = await provider.createDraft({ subject: 'Draft', body: { text: 'Body' } }).catch((caught) => caught);
+    expect(error).toMatchObject({
+      code: 'provider_unavailable',
+      data: { draftSaved: true, draftId: expect.stringMatching(/^draft_/) },
+      failure: { provider: 'imap', phase: 'fetch', reason: 'connection_timeout' },
+    });
+    expect(await store.findByDraftId(error.data.draftId)).toMatchObject({ uid: 20 });
+  });
+
   it('says the draft was saved when the server sends an invalid reply for the saved copy', async () => {
     const { provider, fake } = setup({});
     // The saved copy at 20 answers a fetch of its UID alone and no other fetch, as a server whose replies for it

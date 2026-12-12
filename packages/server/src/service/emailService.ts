@@ -334,6 +334,35 @@ export interface DraftChangeOptions {
  * entitlement enforcement, auth-failure bookkeeping. MCP tools (and the future
  * REST API / CLI) are thin wrappers over this service.
  */
+/** What a schedule row records about its draft. */
+type ScheduledDraft = Pick<Message, 'draftId'> & Partial<Pick<Message, 'subject' | 'to'>>;
+
+/**
+ * Saves a message to send later as a draft. A mail server can stop answering after it saved the draft, while the
+ * provider reads the draft back. The schedule needs only the draft's ID, and the scheduler reads the draft when it
+ * sends it, so that draft is scheduled instead of failing and leaving it unscheduled. A draft whose reply can't be
+ * parsed would fail again when it is sent, so that error stands.
+ */
+async function scheduledDraft(
+  p: Pick<ReturnType<AccountRegistry['getProvider']>, 'createDraft'>,
+  draft: DraftInput,
+  subject: string | undefined,
+): Promise<ScheduledDraft> {
+  try {
+    return await p.createDraft(draft);
+  } catch (error) {
+    const draftId = isEmailError(error) && error.data?.draftSaved === true ? error.data.draftId : undefined;
+    if (
+      typeof draftId !== 'string' ||
+      !isEmailError(error) ||
+      error.code !== 'provider_unavailable' ||
+      error.failure?.reason === 'message_unreadable'
+    )
+      throw error;
+    return { draftId, ...(subject !== undefined ? { subject } : {}), ...(draft.to ? { to: draft.to } : {}) };
+  }
+}
+
 export class EmailService {
   /** Wired to SendScheduler.wake() in long-lived processes; a no-op for one-shot CLI commands. */
   onScheduleChanged: () => void = () => {};
@@ -1414,7 +1443,7 @@ export class EmailService {
     const { draft, resolvedId } = await this.withProvider(accountId, async (p, id, account) => {
       // The match digest comes from the message as resolved here, as a send computes it, and before the
       // provider saves the draft, which may not return every field.
-      let message: Message;
+      let message: ScheduledDraft;
       if ('draftId' in input) {
         const saved = await p.getDraft(input.draftId);
         message = saved;
@@ -1423,7 +1452,7 @@ export class EmailService {
         // A scheduled forward is saved as a draft now, with the original's attachments, and sent later.
         const { draft: forward } = await this.forwardDraft(p, id, account, input.forward);
         onResolved?.(forward, undefined, sendAt);
-        message = await p.createDraft(forward);
+        message = await scheduledDraft(p, forward, forward.subject);
       } else {
         const { draft: resolved, subject } = await this.resolveSend(p, account, input);
         if (!resolved.to?.length && !resolved.cc?.length && !resolved.bcc?.length) {
@@ -1434,7 +1463,7 @@ export class EmailService {
           () => this.contentHash(id, account, { draft: resolved, subject }),
           sendAt,
         );
-        message = await p.createDraft(resolved);
+        message = await scheduledDraft(p, resolved, subject);
       }
       return { draft: message, resolvedId: id };
     });

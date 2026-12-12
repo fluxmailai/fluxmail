@@ -2325,6 +2325,50 @@ describe('EmailService scheduling', () => {
     expect(service.listScheduled()).toHaveLength(1);
   });
 
+  it('schedules the saved draft when reading it back fails', async () => {
+    const createDraft = vi
+      .fn()
+      .mockRejectedValue(
+        new EmailError(
+          'provider_unavailable',
+          'IMAP/SMTP operation failed: Connection not available (Socket timeout)',
+          { draftSaved: true, draftId: 'draft_saved' },
+          { provider: 'imap', phase: 'fetch', reason: 'connection_timeout' },
+        ),
+      );
+    const { service, onScheduleChanged } = schedulingService({ createDraft });
+
+    const info = await service.scheduleSend(
+      undefined,
+      { to: [{ email: 'bob@example.com' }], subject: 'Later', body: { text: 'hi' } },
+      soon,
+    );
+
+    expect(createDraft).toHaveBeenCalledOnce();
+    expect(info).toMatchObject({ draftId: 'draft_saved', status: 'pending', subject: 'Later', to: 'bob@example.com' });
+    expect(onScheduleChanged).toHaveBeenCalled();
+    expect(service.listScheduled()).toHaveLength(1);
+  });
+
+  it('does not schedule a saved draft whose reply cannot be parsed', async () => {
+    const unreadable = new EmailError(
+      'provider_unavailable',
+      "The draft was saved, but Fluxmail couldn't read it back. The mail server's reply for it was invalid.",
+      { draftSaved: true, draftId: 'draft_saved' },
+      { provider: 'imap', phase: 'fetch', reason: 'message_unreadable' },
+    );
+    const { service } = schedulingService({ createDraft: vi.fn().mockRejectedValue(unreadable) });
+
+    await expect(
+      service.scheduleSend(
+        undefined,
+        { to: [{ email: 'bob@example.com' }], subject: 'Later', body: { text: 'hi' } },
+        soon,
+      ),
+    ).rejects.toBe(unreadable);
+    expect(service.listScheduled()).toHaveLength(0);
+  });
+
   it('schedules a forward by saving it as a draft with the original attachments and Bcc recipients', async () => {
     const withAttachment: Message = {
       ...original,
