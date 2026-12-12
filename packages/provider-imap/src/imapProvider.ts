@@ -485,6 +485,10 @@ function searchTimeout(): EmailError {
   );
 }
 
+function searchTimedOut(error: unknown): boolean {
+  return error instanceof EmailError && error.failure?.phase === 'search' && error.failure.reason === 'search_timeout';
+}
+
 /**
  * Run one search command. A connection that the client closed because the
  * server sent nothing while it searched is reported as a search timeout. A
@@ -2727,8 +2731,8 @@ export class ImapProvider implements EmailProvider {
 
   /**
    * Searches the account's folders for messages that refer to the thread's messages, and stores them in the
-   * thread, until no new identifiers turn up. Returns true when the deadline stopped the search first, or a
-   * folder couldn't be opened or a message couldn't be read.
+   * thread, until no new identifiers turn up. Returns true when the deadline or a search the server didn't answer
+   * in time stopped the search first, or a folder couldn't be opened or a message couldn't be read.
    */
   private async searchThreadFolders(
     id: string,
@@ -2781,13 +2785,15 @@ export class ImapProvider implements EmailProvider {
             const uids = new Set<number>();
             for (let start = 0; start < pending.length; start += THREAD_SEARCH_BATCH) {
               if (start > 0 && pastDeadline()) break;
-              const found = await client.search(
-                {
-                  or: pending
-                    .slice(start, start + THREAD_SEARCH_BATCH)
-                    .flatMap((identifier) => HEADER_NAMES.map((name) => ({ header: { [name]: identifier } }))),
-                },
-                { uid: true },
+              const found = await searchStep(() =>
+                client.search(
+                  {
+                    or: pending
+                      .slice(start, start + THREAD_SEARCH_BATCH)
+                      .flatMap((identifier) => HEADER_NAMES.map((name) => ({ header: { [name]: identifier } }))),
+                  },
+                  { uid: true },
+                ),
               );
               for (const uid of found || []) uids.add(uid);
             }
@@ -2808,7 +2814,14 @@ export class ImapProvider implements EmailProvider {
             }
           });
         } catch (error) {
-          if (!unreadableFolder(error) || this.closes !== closes) throw error;
+          if (this.closes !== closes) throw error;
+          // A server that didn't answer a search in time may still be working on it, and may not answer another
+          // search or another connection until it finishes, so the search ends here as it does at the deadline.
+          if (searchTimedOut(error)) {
+            incomplete = true;
+            break search;
+          }
+          if (!unreadableFolder(error)) throw error;
           leaveOut(path, error);
         }
         if (incomplete) break search;
