@@ -191,6 +191,7 @@ describe('telemetry', () => {
     { reason: 'host_not_found', ioCode: 'ENOTFOUND' },
     { reason: 'tls_mismatch', ioCode: undefined },
     { reason: 'tls_untrusted', ioCode: 'DEPTH_ZERO_SELF_SIGNED_CERT' },
+    { reason: 'tls_error', ioCode: 'ERR_TLS_CERT_ALTNAME_INVALID' },
   ] as const)(
     'records a new mailbox check that failed on its server settings ($reason) without an exception',
     async ({ reason, ioCode }) => {
@@ -237,6 +238,11 @@ describe('telemetry', () => {
       failure: { reason: 'host_not_found', ioCode: 'EAI_AGAIN' },
     },
     { name: 'a server timeout', stage: 'provider_check', failure: { reason: 'connection_timeout' } },
+    {
+      name: 'an expired certificate',
+      stage: 'provider_check',
+      failure: { reason: 'tls_error', ioCode: 'CERT_HAS_EXPIRED' },
+    },
     { name: 'a check that ran out of time', stage: 'provider_check', failure: { reason: 'request_timeout' } },
     { name: 'a refused connection after setup', stage: undefined, failure: { reason: 'connection_refused' } },
   ] as const)('still reports $name as an exception', async ({ stage, failure }) => {

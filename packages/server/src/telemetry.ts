@@ -160,6 +160,8 @@ export function invalidArgumentTelemetryProperties(error: unknown): TelemetryPro
 
 /** Reasons a new mailbox's server check fails that point to the settings someone entered. */
 const SERVER_SETTINGS_REASONS = new Set(['connection_refused', 'tls_mismatch', 'tls_untrusted']);
+/** Network codes that point to the host someone entered: no such host, or a certificate issued for another name. */
+const SERVER_SETTINGS_IO_CODES = new Set(['ENOTFOUND', 'ERR_TLS_CERT_ALTNAME_INVALID']);
 
 /**
  * A mailbox connection that failed its server check because of the host, port, security
@@ -169,7 +171,10 @@ const SERVER_SETTINGS_REASONS = new Set(['connection_refused', 'tls_mismatch', '
 function isMailServerSettingsError(properties: TelemetryProperties): boolean {
   if (properties.connection_stage !== 'provider_check' || properties.error_code !== 'provider_unavailable')
     return false;
-  return SERVER_SETTINGS_REASONS.has(String(properties.failure_reason)) || properties.io_code === 'ENOTFOUND';
+  return (
+    SERVER_SETTINGS_REASONS.has(String(properties.failure_reason)) ||
+    SERVER_SETTINGS_IO_CODES.has(String(properties.io_code))
+  );
 }
 
 export interface Telemetry {
