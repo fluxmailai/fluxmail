@@ -2716,11 +2716,31 @@ export class ImapProvider implements EmailProvider {
     await fetchAll(stored);
     let locations = await this.options.store.listByThreadId(id);
     let incomplete = false;
+    let searchStalled = false;
     if (!opts?.storedOnly) {
-      incomplete = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt, unreadablePaths, leaveOut);
+      ({ incomplete, stalled: searchStalled } = await this.searchThreadFolders(
+        id,
+        locations,
+        opts?.searchDeadlineAt,
+        unreadablePaths,
+        leaveOut,
+      ));
       locations = await this.options.store.listByThreadId(id);
     }
-    await fetchAll(locations);
+    try {
+      await fetchAll(locations);
+    } catch (error) {
+      // Replies the search found are read on a new connection, which a server still working on the search it
+      // didn't answer may not serve either. The thread then has the messages read so far.
+      if (
+        !searchStalled ||
+        !(error instanceof EmailError) ||
+        error.code !== 'provider_unavailable' ||
+        this.closes !== closes
+      )
+        throw error;
+      incomplete = true;
+    }
     const messages = [...byId.values()].filter((message) => !removed.has(message.id));
     if (!messages.length)
       throw unreadable ?? unreadableMessage ?? new EmailError('not_found', `No thread with id "${id}"`);
@@ -2731,8 +2751,9 @@ export class ImapProvider implements EmailProvider {
 
   /**
    * Searches the account's folders for messages that refer to the thread's messages, and stores them in the
-   * thread, until no new identifiers turn up. Returns true when the deadline or a search the server didn't answer
-   * in time stopped the search first, or a folder couldn't be opened or a message couldn't be read.
+   * thread, until no new identifiers turn up. It is incomplete when the deadline or a search the server didn't
+   * answer in time stopped it first, or a folder couldn't be opened or a message couldn't be read. It stalled when
+   * a search got no answer in time.
    */
   private async searchThreadFolders(
     id: string,
@@ -2742,12 +2763,13 @@ export class ImapProvider implements EmailProvider {
     unreadable: ReadonlySet<string>,
     /** Called for a folder the search can't open. */
     leaveOut: (path: string, error: EmailError) => void,
-  ): Promise<boolean> {
+  ): Promise<{ incomplete: boolean; stalled: boolean }> {
     let locations = stored;
     const folders = await this.refreshFolders();
     const searched = new Set<string>();
     const closes = this.closes;
     let incomplete = false;
+    let stalled = false;
     let messageLeftOut = false;
     const pastDeadline = () => {
       if (deadlineAt !== undefined && Date.now() >= deadlineAt) incomplete = true;
@@ -2819,6 +2841,7 @@ export class ImapProvider implements EmailProvider {
           // search or another connection until it finishes, so the search ends here as it does at the deadline.
           if (searchTimedOut(error)) {
             incomplete = true;
+            stalled = true;
             break search;
           }
           if (!unreadableFolder(error)) throw error;
@@ -2830,7 +2853,7 @@ export class ImapProvider implements EmailProvider {
       // the next pass starts from what is stored now.
       locations = await this.options.store.listByThreadId(id);
     }
-    return incomplete || messageLeftOut || unreadable.size > 0;
+    return { incomplete: incomplete || messageLeftOut || unreadable.size > 0, stalled };
   }
 
   private async threadingFor(input: DraftInput): Promise<{ input: DraftInput; headers?: ThreadingHeaders }> {

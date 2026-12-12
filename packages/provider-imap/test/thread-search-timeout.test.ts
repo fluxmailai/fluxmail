@@ -54,16 +54,19 @@ const source = (folder: string) =>
 /**
  * Real ImapFlow connections against a synthetic server whose folders each hold one message in reply to the stored
  * one. A search in a folder in `stalled` gets no answer, like a server still reading every message's headers, so
- * the client closes the connection when its socket timeout passes. Other connections still get answers.
+ * the client closes the connection when its socket timeout passes. Other connections still get answers unless
+ * `busyAfterStall` is set, when a connection opened after a stalled search gets no greeting.
  */
-async function mailbox({ stalled }: { stalled: string[] }) {
+async function mailbox({ stalled, busyAfterStall = false }: { stalled: string[]; busyAfterStall?: boolean }) {
   const sockets = new Set<Socket>();
   const searched: string[] = [];
+  let stalledOnce = false;
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
     socket.setEncoding('utf8');
+    if (busyAfterStall && stalledOnce) return;
     socket.write('* OK [CAPABILITY IMAP4rev1] ready\r\n');
     let open: string | undefined;
     let buffered = '';
@@ -88,7 +91,8 @@ async function mailbox({ stalled }: { stalled: string[] }) {
           );
         } else if (command.includes('SEARCH')) {
           searched.push(open!);
-          if (!stalled.includes(open!)) socket.write(`* SEARCH 1\r\n${tag} OK done\r\n`);
+          if (stalled.includes(open!)) stalledOnce = true;
+          else socket.write(`* SEARCH 1\r\n${tag} OK done\r\n`);
         } else if (command.includes('FETCH')) {
           const folder = open!;
           if (command.includes('BODY[]')) {
@@ -128,6 +132,7 @@ async function mailbox({ stalled }: { stalled: string[] }) {
         doSTARTTLS: false,
         disableAutoIdle: true,
         socketTimeout: SOCKET_TIMEOUT_MS,
+        greetingTimeout: SOCKET_TIMEOUT_MS,
         logger: false,
       }),
   });
@@ -169,6 +174,17 @@ describe('A thread search the mail server does not answer in time', () => {
       // A later page reads the same messages from the store.
       const later = await test.provider.getThread('t1', { storedOnly: true, skipUnreadable: true });
       expect(subjects(later.messages)).toEqual(['Synthetic INBOX', 'Synthetic Sent Messages']);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('keeps the messages it read when the server answers no new connection after the search', async () => {
+    const test = await mailbox({ stalled: ['Archive'], busyAfterStall: true });
+    try {
+      const thread = await test.provider.getThread('t1', { searchDeadlineAt: Date.now() + 30_000 });
+      expect(subjects(thread.messages)).toEqual(['Synthetic INBOX']);
+      expect(thread.incomplete).toBe(true);
     } finally {
       await test.close();
     }
