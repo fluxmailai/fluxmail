@@ -329,11 +329,6 @@ export interface DraftChangeOptions {
   canSend?: boolean;
 }
 
-/**
- * All business logic lives here: account routing, reply/forward computation,
- * entitlement enforcement, auth-failure bookkeeping. MCP tools (and the future
- * REST API / CLI) are thin wrappers over this service.
- */
 /** What a schedule row records about its draft. */
 type ScheduledDraft = Pick<Message, 'draftId'> & Partial<Pick<Message, 'subject' | 'to'>>;
 
@@ -363,6 +358,11 @@ async function scheduledDraft(
   }
 }
 
+/**
+ * All business logic lives here: account routing, reply/forward computation,
+ * entitlement enforcement, auth-failure bookkeeping. MCP tools (and the future
+ * REST API / CLI) are thin wrappers over this service.
+ */
 export class EmailService {
   /** Wired to SendScheduler.wake() in long-lived processes; a no-op for one-shot CLI commands. */
   onScheduleChanged: () => void = () => {};

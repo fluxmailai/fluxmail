@@ -2369,6 +2369,43 @@ describe('EmailService scheduling', () => {
     expect(service.listScheduled()).toHaveLength(0);
   });
 
+  it('schedules the saved draft of a forward when reading it back fails', async () => {
+    const createDraft = vi
+      .fn()
+      .mockRejectedValue(
+        new EmailError(
+          'provider_unavailable',
+          'IMAP/SMTP operation failed: Connection not available (Socket timeout)',
+          { draftSaved: true, draftId: 'draft_saved' },
+          { provider: 'imap', phase: 'fetch', reason: 'connection_timeout' },
+        ),
+      );
+    const { service } = schedulingService({ getMessage: vi.fn().mockResolvedValue(original), createDraft });
+    const scoped = service.withPrincipal({
+      kind: 'api_key',
+      issuerId: null,
+      principalId: 'key_1',
+      keyId: 'key_1',
+      memberId: 'member_1',
+      role: 'member',
+      permissions: FULL_PERMISSION_POLICY,
+      accountIds: null,
+    });
+
+    const operation = await scoped.scheduleDelivery(
+      undefined,
+      { forward: { messageId: 'm1', to: [{ email: 'bob@example.com' }] } },
+      soon,
+      'forward-read-back',
+    );
+
+    expect(operation).toMatchObject({ status: 'queued', scheduleId: expect.stringMatching(/^sch_/) });
+    expect(createDraft).toHaveBeenCalledOnce();
+    expect(service.listScheduled()).toEqual([
+      expect.objectContaining({ draftId: 'draft_saved', subject: `Fwd: ${original.subject}`, to: 'bob@example.com' }),
+    ]);
+  });
+
   it('schedules a forward by saving it as a draft with the original attachments and Bcc recipients', async () => {
     const withAttachment: Message = {
       ...original,
