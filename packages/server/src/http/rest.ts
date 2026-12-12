@@ -49,7 +49,7 @@ import { sendAtSchema } from '../sendAt.js';
 import { administrationUsesHttps, adminOperationId, registerAdminRoutes, requestBodyExceedsLimit } from './admin.js';
 import { recordAdminAuditEvent } from '../storage/adminAudit.js';
 import { identityOperationId, registerIdentityRoutes } from './identity.js';
-import { operationProperties } from './operationTelemetry.js';
+import { operationError, operationProperties } from './operationTelemetry.js';
 import { logCodedFailure, logFailure, type Logger } from '../logging.js';
 import type { ServerUpdateCheck } from '../updateNotifier.js';
 import {
@@ -66,6 +66,7 @@ interface RestVariables {
   restService: EmailService;
   restLogger?: Logger;
   restTelemetry?: TelemetryProperties;
+  restOperationError?: unknown;
 }
 
 type RestEnv = { Bindings: HttpBindings; Variables: RestVariables };
@@ -1334,6 +1335,7 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
         outcome: httpStatus < 400 && !errorCode ? 'success' : 'error',
         durationMs: performance.now() - startedAt,
         errorCode,
+        error: threw ? thrownError : operationError(c),
         properties: {
           ...safeOperationProperties,
           ...(telemetryOperation === 'connectOwnAccount' && !safeOperationProperties.connection_stage

@@ -186,6 +186,81 @@ describe('telemetry', () => {
     expect(JSON.stringify(capture.mock.calls)).not.toMatch(/private\.example|private@example/);
   });
 
+  it.each([
+    { reason: 'connection_refused', ioCode: 'ECONNREFUSED' },
+    { reason: 'host_not_found', ioCode: 'ENOTFOUND' },
+    { reason: 'tls_mismatch', ioCode: undefined },
+    { reason: 'tls_untrusted', ioCode: 'DEPTH_ZERO_SELF_SIGNED_CERT' },
+  ] as const)(
+    'records a new mailbox check that failed on its server settings ($reason) without an exception',
+    async ({ reason, ioCode }) => {
+      const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+      const capture = vi.fn();
+      const telemetry = createTelemetry({ dataDir, env: {}, client: { capture, shutdown: async () => undefined } });
+      const error = new EmailError(
+        'provider_unavailable',
+        'IMAP/SMTP operation failed: connect imap.private.example:993 for private@example.com password=secret',
+        undefined,
+        { provider: 'imap', phase: 'connect', reason, ...(ioCode ? { ioCode } : {}) },
+      );
+      captureOperation(telemetry, {
+        productSurface: 'cli',
+        operation: 'accounts add',
+        outcome: 'error',
+        errorCode: 'provider_unavailable',
+        error,
+        durationMs: 5,
+        properties: { connection_stage: 'provider_check', connection_flow: 'imap_credentials' },
+      });
+      await telemetry.shutdown();
+
+      expect(capture).toHaveBeenCalledOnce();
+      expect(capture.mock.calls[0][0]).toMatchObject({
+        event: 'operation completed',
+        properties: {
+          operation: 'accounts add',
+          outcome: 'error',
+          error_code: 'provider_unavailable',
+          connection_stage: 'provider_check',
+          failure_reason: reason,
+          ...(ioCode ? { io_code: ioCode } : {}),
+        },
+      });
+      expect(JSON.stringify(capture.mock.calls)).not.toMatch(/private\.example|private@example|secret/);
+    },
+  );
+
+  it.each([
+    {
+      name: 'a temporary DNS failure',
+      stage: 'provider_check',
+      failure: { reason: 'host_not_found', ioCode: 'EAI_AGAIN' },
+    },
+    { name: 'a server timeout', stage: 'provider_check', failure: { reason: 'connection_timeout' } },
+    { name: 'a check that ran out of time', stage: 'provider_check', failure: { reason: 'request_timeout' } },
+    { name: 'a refused connection after setup', stage: undefined, failure: { reason: 'connection_refused' } },
+  ] as const)('still reports $name as an exception', async ({ stage, failure }) => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+    const capture = vi.fn();
+    const telemetry = createTelemetry({ dataDir, env: {}, client: { capture, shutdown: async () => undefined } });
+    captureOperation(telemetry, {
+      productSurface: 'cli',
+      operation: 'accounts add',
+      outcome: 'error',
+      errorCode: 'provider_unavailable',
+      error: new EmailError('provider_unavailable', 'Unavailable.', undefined, { provider: 'imap', ...failure }),
+      durationMs: 5,
+      properties: stage ? { connection_stage: stage } : {},
+    });
+    await telemetry.shutdown();
+
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(capture.mock.calls[1][0]).toMatchObject({
+      event: '$exception',
+      properties: { operation: 'accounts add', failure_reason: failure.reason },
+    });
+  });
+
   it('reports a provider request timeout without the provider message', () => {
     const error = new EmailError(
       'provider_unavailable',

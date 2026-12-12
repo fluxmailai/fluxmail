@@ -61,7 +61,7 @@ import { defaultSaveSent } from '@fluxmail/core/mail-providers';
 import type { ImapCredentials } from '@fluxmail/provider-imap';
 import { requestClientAddress } from './admin.js';
 import { operationIdForRequest, type OperationRoute } from './operationRoutes.js';
-import { setOperationProperties } from './operationTelemetry.js';
+import { setOperationError, setOperationProperties } from './operationTelemetry.js';
 import {
   accountInventoryProperties,
   configuredOAuthAppKind,
@@ -253,6 +253,7 @@ function jsonError(
     operation: identityOperationId(c.req.method, c.req.path) ?? 'identity_request',
     ...(responseDetails ? { details: responseDetails } : {}),
   });
+  if (typeof c.set === 'function') setOperationError(c, error);
   if (isEmailError(error)) {
     const statuses: Record<string, number> = {
       invalid_request: 400,

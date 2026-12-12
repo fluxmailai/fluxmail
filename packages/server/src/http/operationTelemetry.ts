@@ -9,6 +9,11 @@ interface OperationTelemetryContext {
   set(key: 'restTelemetry', value: TelemetryProperties): void;
 }
 
+interface OperationErrorContext {
+  get(key: 'restOperationError'): unknown;
+  set(key: 'restOperationError', value: unknown): void;
+}
+
 /** Add safe, aggregate properties to the telemetry event for the current request. */
 export function setOperationProperties(c: OperationTelemetryContext, properties: TelemetryProperties): void {
   c.set('restTelemetry', { ...c.get('restTelemetry'), ...properties });
@@ -16,4 +21,16 @@ export function setOperationProperties(c: OperationTelemetryContext, properties:
 
 export function operationProperties(c: OperationTelemetryContext): TelemetryProperties | undefined {
   return c.get('restTelemetry');
+}
+
+/**
+ * Keep the error a route handler turned into a response, so the telemetry middleware
+ * can report its allowlisted provider failure detail.
+ */
+export function setOperationError(c: OperationErrorContext, error: unknown): void {
+  c.set('restOperationError', error);
+}
+
+export function operationError(c: OperationErrorContext): unknown {
+  return c.get('restOperationError');
 }
