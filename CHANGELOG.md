@@ -4,12 +4,16 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.35.2] - 2026-12-13
+
 ### Fixed
 
 - [MCP / CLI / REST] Schedule a send or forward when the IMAP server stops answering while Fluxmail reads back the draft it just saved for it. The call failed with `provider_unavailable` and left the draft in Drafts with nothing scheduled to send it, so trying again saved a second copy ([#414](https://github.com/fluxmailai/fluxmail/pull/414))
 - [MCP / CLI / REST] Read IMAP attachments and message bodies whole when the mail server answers part of a download with more or less than Fluxmail asked for, as Yahoo Mail sometimes does. Fluxmail kept the first 64 KiB of such a part without an error, so `create_draft` could save a truncated copy of an attachment and `download_attachment` could return one. Fluxmail now reads the part again in one request, and fails with `provider_unavailable` if the second read doesn't start with the same bytes ([#411](https://github.com/fluxmailai/fluxmail/pull/411))
 - [MCP / CLI / REST] List and read IMAP messages whose server reply has a malformed flag or arrival date. Fluxmail left these messages out of listings and failed to read them. A message whose flags still can't be read is listed as unread and not starred ([#410](https://github.com/fluxmailai/fluxmail/pull/410))
+- [MCP / CLI / REST] Return the IMAP thread messages read so far, marked `incomplete: true`, when the mail server doesn't answer the search for a thread's replies in time. The whole call failed with `provider_unavailable` ([#412](https://github.com/fluxmailai/fluxmail/pull/412))
 - [MCP / CLI / REST] Say that trying again won't help when Fluxmail can't read an IMAP message because the mail server's reply for it is invalid. The `provider_unavailable` error now has its own message and `reason: "message_unreadable"`, and says when a draft was saved even though Fluxmail couldn't read it back. The CLI shows the new message without the reason ([#409](https://github.com/fluxmailai/fluxmail/pull/409))
+- [CLI / REST] Add the reason, step and I/O error code of a failed IMAP mailbox server check to anonymous connection telemetry, and stop sending an error report when the host, port, security mode or certificate entered was wrong ([#413](https://github.com/fluxmailai/fluxmail/pull/413))
 
 ## [0.35.1] - 2026-12-11
 
@@ -735,7 +739,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.35.1...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.35.2...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -781,3 +785,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.34.2]: https://github.com/fluxmailai/fluxmail/compare/v0.34.1...v0.34.2
 [0.35.0]: https://github.com/fluxmailai/fluxmail/compare/v0.34.2...v0.35.0
 [0.35.1]: https://github.com/fluxmailai/fluxmail/compare/v0.35.0...v0.35.1
+[0.35.2]: https://github.com/fluxmailai/fluxmail/compare/v0.35.1...v0.35.2
