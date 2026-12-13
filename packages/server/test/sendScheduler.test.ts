@@ -219,6 +219,46 @@ describe('SendScheduler', () => {
     );
   });
 
+  it("stops retrying a draft the mail server's replies make unreadable", async () => {
+    const coordinator = new DeliveryCoordinator(db);
+    const preflight = vi.fn().mockRejectedValue(
+      new EmailError('provider_unavailable', "Fluxmail couldn't read this message.", undefined, {
+        provider: 'imap',
+        phase: 'fetch',
+        reason: 'message_unreadable',
+      }),
+    );
+    scheduler = new SendScheduler(
+      db,
+      {
+        send,
+        enforceQuota,
+        deliverScheduled: (accountId, draftId, scheduleId, ownsClaim) =>
+          coordinator.fireScheduled(accountId, draftId, scheduleId, preflight, send, ownsClaim),
+      },
+      logger,
+    );
+    const row = createScheduledSend(db, { accountId: 'acct_1', draftId: 'draft_1', sendAt: Date.now() - 1_000 });
+    scheduler.start();
+    await settle();
+
+    expect(getScheduledSend(db, row.id)).toMatchObject({
+      status: 'failed',
+      lastError:
+        "Fluxmail can't read this draft because the mail server's reply for it is invalid. Trying again won't help. Open the draft in the mail provider's own app and send it from there.",
+    });
+    expect(coordinator.findScheduled('acct_1', row.id)).toMatchObject({ status: 'failed' });
+    await vi.advanceTimersByTimeAsync(31_000); // past the 30s first backoff
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(logWarn).toHaveBeenCalledWith(
+      'scheduler.send_failed',
+      "Fluxmail couldn't read this message.",
+      expect.objectContaining({ code: 'provider_unavailable' }),
+      { details: { permanent: true } },
+    );
+  });
+
   it('retries transient failures with backoff until they succeed', async () => {
     send.mockRejectedValueOnce(new EmailError('auth_expired', 'token expired'));
     const row = createScheduledSend(db, { accountId: 'acct_1', draftId: 'draft_1', sendAt: Date.now() - 1_000 });

@@ -150,13 +150,18 @@ export class SendScheduler {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (isEmailError(err) && PERMANENT_CODES.has(err.code)) {
+      // A draft whose server replies can't be parsed fails the same way on every attempt.
+      if (isEmailError(err) && (PERMANENT_CODES.has(err.code) || err.failure?.reason === 'message_unreadable')) {
         this.logger?.warn('scheduler.send_failed', message, err, { details: { permanent: true } });
         failClaim(
           this.db,
           row.id,
           claim.token,
-          err.code === 'not_found' ? 'Draft no longer exists: it was sent or deleted outside Fluxmail' : message,
+          err.code === 'not_found'
+            ? 'Draft no longer exists: it was sent or deleted outside Fluxmail'
+            : err.failure?.reason === 'message_unreadable'
+              ? "Fluxmail can't read this draft because the mail server's reply for it is invalid. Trying again won't help. Open the draft in the mail provider's own app and send it from there."
+              : message,
         );
       } else {
         const attempt = retryClaim(this.db, row.id, claim.token, message);
