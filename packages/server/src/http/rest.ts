@@ -270,7 +270,8 @@ const ThreadSchema = z
       .literal(true)
       .optional()
       .describe(
-        "The search for the thread stopped at its time limit or couldn't open a folder, so some messages may be missing.",
+        'The search for the thread stopped at its time limit, got no answer from the mail server in time or ' +
+          "couldn't open a folder, so some messages may be missing.",
       ),
   })
   .strict()
