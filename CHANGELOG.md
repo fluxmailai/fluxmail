@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Changed
+
+- [MCP] Explain a rejected tool argument in plain words in the `invalid_request` error, such as `messageId: is required`, `category: must be one of "bug", "feature" or "other"` or `messageIds: must have from 1 to 100 items`, in place of the validator's generic text ([#419](https://github.com/fluxmailai/fluxmail/pull/419))
+
 ### Fixed
 
 - [MCP] Say in `get_thread`'s `invalid_request` error that `pageSize` takes 1 to 25, and when it's too big, that `nextPageToken` reads the rest. The tool's `pageSize` now describes the same limit, since agents often passed the 100 that `list_emails` accepts ([#417](https://github.com/fluxmailai/fluxmail/pull/417))

@@ -44,7 +44,7 @@ import {
   isSendConfirmationKey,
   MAX_BODY_CHARS,
   MAX_THREAD_PAGE_SIZE,
-  SHARED_ARGUMENT_MESSAGES,
+  argumentIssueMessage,
   MAX_THREAD_PAGE_TOKEN_CHARS,
   keptDraftAttachments,
   keptDraftRecipients,
@@ -250,7 +250,10 @@ class ToolInput {
 
   async parse(): Promise<unknown> {
     const input = this.raw ?? {};
-    const result = await this.schema.safeParseAsync(input);
+    // Shared wording, so an agent reads the same explanation from self-hosted Fluxmail and Cloud.
+    const result = await this.schema.safeParseAsync(input, {
+      error: (issue) => argumentIssueMessage(this.tool, issue, this.jsonSchema),
+    });
     if (!result.success) throw new InvalidToolArgumentsError(this.tool, result.error.issues, this.jsonSchema, input);
     return result.data;
   }
@@ -316,8 +319,8 @@ const idParam = z.string().min(1).max(MAX_ID_CHARS);
 const threadPageSizeParam = z
   .number()
   .int()
-  .min(1, SHARED_ARGUMENT_MESSAGES.get_thread.pageSize.too_small)
-  .max(MAX_THREAD_PAGE_SIZE, SHARED_ARGUMENT_MESSAGES.get_thread.pageSize.too_big)
+  .min(1)
+  .max(MAX_THREAD_PAGE_SIZE)
   .optional()
   .describe(`Messages per page, from 1 to ${MAX_THREAD_PAGE_SIZE}. Defaults to ${DEFAULT_THREAD_PAGE_SIZE}.`);
 const accountIdParam = idParam

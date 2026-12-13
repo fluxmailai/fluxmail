@@ -1,3 +1,4 @@
+import { alternatives, branches, isSchema, MAX_PATH_STEPS, type JsonSchema } from './jsonSchema.js';
 import { SHARED_TOOL_INPUT_SCHEMAS } from './tools.generated.js';
 
 /**
@@ -66,13 +67,6 @@ const COMMON_UNDECLARED_ARGUMENTS = [
 
 /** Schema property names that are safe to report. Real ones are short identifiers. */
 const ARGUMENT_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-const MAX_PATH_STEPS = 8;
-
-type JsonSchema = Record<string, unknown>;
-
-function isSchema(value: unknown): value is JsonSchema {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 function propertyNames(schema: unknown, names: Set<string>, depth = 0): Set<string> {
   if (!isSchema(schema) || depth > MAX_PATH_STEPS) return names;
@@ -96,19 +90,6 @@ function reportableUndeclaredArguments(): ReadonlySet<string> {
     new Set<string>(COMMON_UNDECLARED_ARGUMENTS),
   );
   return reportableNames;
-}
-
-function alternatives(schema: JsonSchema): JsonSchema[] {
-  return ['anyOf', 'oneOf', 'allOf'].flatMap((key) => {
-    const list = schema[key];
-    return Array.isArray(list) ? list.filter(isSchema) : [];
-  });
-}
-
-/** The schema and its anyOf/oneOf/allOf branches, flattened a few levels deep. */
-function branches(schema: JsonSchema, depth = 0): JsonSchema[] {
-  if (depth > 3) return [schema];
-  return [schema, ...alternatives(schema).flatMap((child) => branches(child, depth + 1))];
 }
 
 /** A validator issue. Zod issues have this shape; other validators can be adapted to it. */
@@ -172,14 +153,18 @@ function absent(input: unknown, path: readonly PropertyKey[]): boolean {
   return value === undefined;
 }
 
-function reason(issue: ArgumentIssue, input: unknown): InvalidArgumentReason {
-  switch (issue.code) {
+/**
+ * The {@link InvalidArgumentReason} for a validator issue code. `missing` says whether the call
+ * left the argument out, which tells a missing argument from one with the wrong type or value.
+ */
+export function argumentIssueReason(code: string, missing: boolean): InvalidArgumentReason {
+  switch (code) {
     case 'unrecognized_keys':
       return 'unknown_field';
     case 'invalid_type':
     case 'invalid_union':
-      if (absent(input, issue.path)) return 'missing';
-      return issue.code === 'invalid_type' ? 'wrong_type' : 'invalid_value';
+      if (missing) return 'missing';
+      return code === 'invalid_type' ? 'wrong_type' : 'invalid_value';
     case 'too_small':
       return 'too_small';
     case 'too_big':
@@ -188,7 +173,7 @@ function reason(issue: ArgumentIssue, input: unknown): InvalidArgumentReason {
       return 'invalid_format';
     case 'invalid_value':
       // A required choice left out fails as a wrong value, because nothing matches the allowed ones.
-      return absent(input, issue.path) ? 'missing' : 'invalid_value';
+      return missing ? 'missing' : 'invalid_value';
     case 'invalid_key':
     case 'invalid_element':
     case 'not_multiple_of':
@@ -197,6 +182,10 @@ function reason(issue: ArgumentIssue, input: unknown): InvalidArgumentReason {
     default:
       return 'other';
   }
+}
+
+function reason(issue: ArgumentIssue, input: unknown): InvalidArgumentReason {
+  return argumentIssueReason(issue.code, absent(input, issue.path));
 }
 
 /** One argument problem. An `unrecognized_keys` issue becomes one problem per undeclared key. */
