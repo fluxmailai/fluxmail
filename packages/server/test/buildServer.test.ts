@@ -479,18 +479,18 @@ describe('MCP unknown arguments', () => {
         error: 'invalid_request',
         message:
           'Invalid arguments for get_email: unknown argument "messageID"; ' +
-          "messageId: Invalid input: expected string, received undefined. Check the tool's input schema.",
+          "messageId: is required. Check the tool's input schema.",
       });
       const tooMany = Array.from({ length: 101 }, (_, index) => `m${index}`);
       const archived = errorPayload(
         await client.callTool({ name: 'archive_emails', arguments: { messageIds: tooMany, foo: 1 } }),
       );
       expect(archived.message).toContain('unknown argument "foo"');
-      expect(archived.message).toContain('messageIds: Too big');
+      expect(archived.message).toContain('messageIds: must have from 1 to 100 items');
       // Type errors without unknown keys use the same error.
       expect(errorPayload(await client.callTool({ name: 'get_email', arguments: { messageId: 42 } }))).toMatchObject({
         error: 'invalid_request',
-        message: expect.stringContaining('messageId: Invalid input: expected string, received number'),
+        message: expect.stringContaining('messageId: must be a string, not a number'),
       });
       const many = Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`extra${index}`, index]));
       const capped = errorPayload(await client.callTool({ name: 'list_emails', arguments: many }));

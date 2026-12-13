@@ -44,6 +44,7 @@ import {
   isSendConfirmationKey,
   MAX_BODY_CHARS,
   MAX_THREAD_PAGE_SIZE,
+  argumentIssueMessage,
   MAX_THREAD_PAGE_TOKEN_CHARS,
   keptDraftAttachments,
   keptDraftRecipients,
@@ -249,7 +250,10 @@ class ToolInput {
 
   async parse(): Promise<unknown> {
     const input = this.raw ?? {};
-    const result = await this.schema.safeParseAsync(input);
+    // Shared wording, so an agent reads the same explanation from self-hosted Fluxmail and Cloud.
+    const result = await this.schema.safeParseAsync(input, {
+      error: (issue) => argumentIssueMessage(this.tool, issue, this.jsonSchema),
+    });
     if (!result.success) throw new InvalidToolArgumentsError(this.tool, result.error.issues, this.jsonSchema, input);
     return result.data;
   }
@@ -312,14 +316,11 @@ function nullableOptionalInputs<Shape extends z.ZodRawShape>(shape: Shape): Null
 }
 
 const idParam = z.string().min(1).max(MAX_ID_CHARS);
-// Agents often pass get_thread the 100 that list_emails and search_emails accept, so the error says the limit and
-// how to read more instead of only naming the bound.
-const threadPageSizeRange = `must be from 1 to ${MAX_THREAD_PAGE_SIZE}`;
 const threadPageSizeParam = z
   .number()
   .int()
-  .min(1, threadPageSizeRange)
-  .max(MAX_THREAD_PAGE_SIZE, `${threadPageSizeRange}. Pass nextPageToken as pageToken to read more`)
+  .min(1)
+  .max(MAX_THREAD_PAGE_SIZE)
   .optional()
   .describe(`Messages per page, from 1 to ${MAX_THREAD_PAGE_SIZE}. Defaults to ${DEFAULT_THREAD_PAGE_SIZE}.`);
 const accountIdParam = idParam
