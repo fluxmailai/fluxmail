@@ -39,9 +39,11 @@ import {
   attachmentUri,
   bodyPage,
   clientSupportsMcpApps,
+  DEFAULT_THREAD_PAGE_SIZE,
   orderedArgumentProblems,
   isSendConfirmationKey,
   MAX_BODY_CHARS,
+  MAX_THREAD_PAGE_SIZE,
   MAX_THREAD_PAGE_TOKEN_CHARS,
   keptDraftAttachments,
   keptDraftRecipients,
@@ -310,6 +312,18 @@ function nullableOptionalInputs<Shape extends z.ZodRawShape>(shape: Shape): Null
 }
 
 const idParam = z.string().min(1).max(MAX_ID_CHARS);
+// Agents often pass get_thread the 100 that list_emails and search_emails accept, so the error says the limit and
+// how to read more instead of only naming the bound.
+const threadPageSizeMessage =
+  `must be from 1 to ${MAX_THREAD_PAGE_SIZE}. Leave pageSize out for ${DEFAULT_THREAD_PAGE_SIZE} messages per page, ` +
+  'and pass nextPageToken as pageToken to read more';
+const threadPageSizeParam = z
+  .number()
+  .int()
+  .min(1, threadPageSizeMessage)
+  .max(MAX_THREAD_PAGE_SIZE, threadPageSizeMessage)
+  .optional()
+  .describe(`Messages per page, from 1 to ${MAX_THREAD_PAGE_SIZE}. Defaults to ${DEFAULT_THREAD_PAGE_SIZE}.`);
 const accountIdParam = idParam
   .optional()
   .describe('Account to operate on. Optional when exactly one account is connected.');
@@ -1388,7 +1402,7 @@ export function buildMcpServer(service: EmailService, options: BuildMcpServerOpt
     {
       accountId: accountIdParam,
       threadId: idParam,
-      pageSize: z.number().int().min(1).max(25).optional(),
+      pageSize: threadPageSizeParam,
       pageToken: z.string().min(1).max(MAX_THREAD_PAGE_TOKEN_CHARS).optional(),
       bodyFormat: z.enum(['text', 'html', 'both', 'none']).optional(),
       order: z

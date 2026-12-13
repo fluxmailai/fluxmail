@@ -18,7 +18,7 @@ Required capabilities: `mail.read`.
 | --- | --- | --- | --- |
 | `accountId` | No | `string` or `null` | Account to operate on. Optional when exactly one account is connected. Minimum length: 1. Maximum length: 512. |
 | `threadId` | Yes | `string` | Minimum length: 1. Maximum length: 512. |
-| `pageSize` | No | `integer` or `null` | Minimum: 1. Maximum: 25. |
+| `pageSize` | No | `integer` or `null` | Messages per page, from 1 to 25. Defaults to 10. Minimum: 1. Maximum: 25. |
 | `pageToken` | No | `string` or `null` | Minimum length: 1. Maximum length: 1024. |
 | `bodyFormat` | No | `text` or `html` or `both` or `none` or `null` | None |
 | `order` | No | `oldest` or `newest` or `null` | oldest (default) starts with the first message; newest starts with the latest message and pages back in time |
@@ -49,6 +49,7 @@ Required capabilities: `mail.read`.
       "maxLength": 512
     },
     "pageSize": {
+      "description": "Messages per page, from 1 to 25. Defaults to 10.",
       "anyOf": [
         {
           "type": "integer",

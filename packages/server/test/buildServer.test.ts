@@ -503,6 +503,30 @@ describe('MCP unknown arguments', () => {
     }
   });
 
+  it('tells an agent how to page get_thread when pageSize is out of range', async () => {
+    const getThread = vi.fn();
+    const client = await connectMcp({ enforceQuota: () => undefined, getThread });
+    try {
+      for (const pageSize of [100, 0]) {
+        expect(
+          errorPayload(await client.callTool({ name: 'get_thread', arguments: { threadId: 't1', pageSize } })),
+        ).toMatchObject({
+          error: 'invalid_request',
+          message:
+            'Invalid arguments for get_thread: pageSize: must be from 1 to 25. Leave pageSize out for 10 messages ' +
+            "per page, and pass nextPageToken as pageToken to read more. Check the tool's input schema.",
+        });
+      }
+      expect(getThread).not.toHaveBeenCalled();
+      const tool = (await client.listTools()).tools.find((entry) => entry.name === 'get_thread');
+      expect(tool?.inputSchema.properties?.pageSize).toMatchObject({
+        description: 'Messages per page, from 1 to 25. Defaults to 10.',
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
   it('keeps ignoring arguments to tools that take none', async () => {
     const listAccounts = vi.fn().mockResolvedValue([]);
     const client = await connectMcp({ enforceQuota: () => undefined, listAccounts });

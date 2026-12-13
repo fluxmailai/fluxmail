@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP] Say in `get_thread`'s `invalid_request` error that `pageSize` takes 1 to 25, that leaving it out returns 10 messages a page, and that `nextPageToken` reads the rest. The tool's `pageSize` now describes the same limit, since agents often passed the 100 that `list_emails` accepts
+
 ## [0.35.2] - 2026-12-13
 
 ### Fixed

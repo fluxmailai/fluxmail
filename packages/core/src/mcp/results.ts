@@ -6,6 +6,7 @@ import { removeInvisibleCharacters, visibleBodyPart, withoutHiddenMetadata } fro
 export const MAX_BODY_CHARS = 50_000;
 export const MAX_THREAD_PAGE_TOKEN_CHARS = 1024;
 export const DEFAULT_THREAD_PAGE_SIZE = 10;
+export const MAX_THREAD_PAGE_SIZE = 25;
 
 export type BodyFormat = 'text' | 'html' | 'both' | 'none';
 export type BodyTruncation = Record<string, { totalChars: number; nextOffset?: number }>;
