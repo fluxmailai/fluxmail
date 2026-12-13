@@ -150,7 +150,8 @@ export class SendScheduler {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      if (isEmailError(err) && PERMANENT_CODES.has(err.code)) {
+      // A draft whose server replies can't be parsed fails the same way on every attempt.
+      if (isEmailError(err) && (PERMANENT_CODES.has(err.code) || err.failure?.reason === 'message_unreadable')) {
         this.logger?.warn('scheduler.send_failed', message, err, { details: { permanent: true } });
         failClaim(
           this.db,

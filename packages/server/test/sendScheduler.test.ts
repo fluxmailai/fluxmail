@@ -219,6 +219,29 @@ describe('SendScheduler', () => {
     );
   });
 
+  it("stops retrying a draft the mail server's replies make unreadable", async () => {
+    send.mockRejectedValue(
+      new EmailError('provider_unavailable', "Fluxmail couldn't read this message.", undefined, {
+        provider: 'imap',
+        phase: 'fetch',
+        reason: 'message_unreadable',
+      }),
+    );
+    const row = createScheduledSend(db, { accountId: 'acct_1', draftId: 'draft_1', sendAt: Date.now() - 1_000 });
+    scheduler.start();
+    await settle();
+
+    expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'failed' });
+    await vi.advanceTimersByTimeAsync(31_000); // past the 30s first backoff
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(logWarn).toHaveBeenCalledWith(
+      'scheduler.send_failed',
+      "Fluxmail couldn't read this message.",
+      expect.objectContaining({ code: 'provider_unavailable' }),
+      { details: { permanent: true } },
+    );
+  });
+
   it('retries transient failures with backoff until they succeed', async () => {
     send.mockRejectedValueOnce(new EmailError('auth_expired', 'token expired'));
     const row = createScheduledSend(db, { accountId: 'acct_1', draftId: 'draft_1', sendAt: Date.now() - 1_000 });

@@ -109,7 +109,8 @@ export { isDefiniteDeliveryFailure };
 function isPermanentScheduledPreflightFailure(error: unknown): boolean {
   return (
     isEmailError(error) &&
-    ['invalid_request', 'not_found', 'permission_denied', 'unsupported_capability'].includes(error.code)
+    (['invalid_request', 'not_found', 'permission_denied', 'unsupported_capability'].includes(error.code) ||
+      error.failure?.reason === 'message_unreadable')
   );
 }
 

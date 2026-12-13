@@ -452,6 +452,27 @@ describe('delivery operations', () => {
     expect(deliver).toHaveBeenCalledOnce();
   });
 
+  it("fails a scheduled operation whose draft the mail server's replies make unreadable", async () => {
+    const coordinator = new DeliveryCoordinator(openDb(':memory:'));
+    const queued = coordinator.queueScheduled('acct_1', 'schedule_unreadable', 'draft_1');
+    const preflight = vi.fn().mockRejectedValue(
+      new EmailError('provider_unavailable', "Fluxmail couldn't read this message.", undefined, {
+        provider: 'imap',
+        phase: 'fetch',
+        reason: 'message_unreadable',
+      }),
+    );
+    const deliver = vi.fn(async () => ({ id: 'sent_1', threadId: 'thread_1' }));
+    await expect(
+      coordinator.fireScheduled('acct_1', 'draft_1', 'schedule_unreadable', preflight, deliver),
+    ).rejects.toMatchObject({ code: 'provider_unavailable' });
+    expect(coordinator.get('credential_1', 'member_1', 'acct_1', queued.operationId)).toMatchObject({
+      status: 'failed',
+      error: { code: 'provider_unavailable' },
+    });
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it('retries a confirmed provider rejection but holds an ambiguous scheduled send', async () => {
     const coordinator = new DeliveryCoordinator(openDb(':memory:'));
     const preflight = vi.fn(async () => undefined);
