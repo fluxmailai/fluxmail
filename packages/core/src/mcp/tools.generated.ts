@@ -601,6 +601,7 @@ export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, u
         maxLength: 512,
       },
       pageSize: {
+        description: 'Messages per page, from 1 to 25. Defaults to 10.',
         anyOf: [
           {
             type: 'integer',
