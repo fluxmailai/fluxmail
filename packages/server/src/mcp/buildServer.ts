@@ -314,14 +314,12 @@ function nullableOptionalInputs<Shape extends z.ZodRawShape>(shape: Shape): Null
 const idParam = z.string().min(1).max(MAX_ID_CHARS);
 // Agents often pass get_thread the 100 that list_emails and search_emails accept, so the error says the limit and
 // how to read more instead of only naming the bound.
-const threadPageSizeMessage =
-  `must be from 1 to ${MAX_THREAD_PAGE_SIZE}. Leave pageSize out for ${DEFAULT_THREAD_PAGE_SIZE} messages per page, ` +
-  'and pass nextPageToken as pageToken to read more';
+const threadPageSizeRange = `must be from 1 to ${MAX_THREAD_PAGE_SIZE}`;
 const threadPageSizeParam = z
   .number()
   .int()
-  .min(1, threadPageSizeMessage)
-  .max(MAX_THREAD_PAGE_SIZE, threadPageSizeMessage)
+  .min(1, threadPageSizeRange)
+  .max(MAX_THREAD_PAGE_SIZE, `${threadPageSizeRange}. Pass nextPageToken as pageToken to read more`)
   .optional()
   .describe(`Messages per page, from 1 to ${MAX_THREAD_PAGE_SIZE}. Defaults to ${DEFAULT_THREAD_PAGE_SIZE}.`);
 const accountIdParam = idParam
