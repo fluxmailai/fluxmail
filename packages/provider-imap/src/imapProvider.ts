@@ -1022,11 +1022,11 @@ class UnreadableMessageError extends EmailError {
 
 /** A draft the server saved, whose copy Fluxmail can't read back because the server's reply for it is invalid. */
 class UnreadableSavedDraftError extends EmailError {
-  constructor() {
+  constructor(draftId: string | undefined) {
     super(
       'provider_unavailable',
       "The draft was saved, but Fluxmail couldn't read it back. The mail server's reply for it was invalid.",
-      { draftSaved: true },
+      { draftSaved: true, ...(draftId ? { draftId } : {}) },
       { provider: 'imap', phase: 'fetch', reason: 'message_unreadable' },
     );
   }
@@ -2968,13 +2968,24 @@ export class ImapProvider implements EmailProvider {
     return this.readSavedDraft(location);
   }
 
-  /** Read back a draft the server has saved, so a failed read doesn't look like a failed save. */
+  /**
+   * Read back a draft the server has saved, so a failed read doesn't look like a failed save. The error names the
+   * saved draft, so a caller that needs only its ID, such as a scheduled send, can use it instead of saving it again.
+   */
   private async readSavedDraft(location: ImapMessageLocation): Promise<Message> {
     try {
       return await this.fetchLocation(location, true);
     } catch (error) {
-      if (isEmailError(error) && error.failure?.reason === 'message_unreadable') throw new UnreadableSavedDraftError();
-      throw error;
+      if (!isEmailError(error)) throw error;
+      if (error.failure?.reason === 'message_unreadable') throw new UnreadableSavedDraftError(location.draftId);
+      const saved = new EmailError(
+        error.code,
+        error.message,
+        { ...error.data, draftSaved: true, ...(location.draftId ? { draftId: location.draftId } : {}) },
+        error.failure,
+      );
+      saved.cause = error;
+      throw saved;
     }
   }
 
