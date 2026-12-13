@@ -44,6 +44,7 @@ import {
   isSendConfirmationKey,
   MAX_BODY_CHARS,
   MAX_THREAD_PAGE_SIZE,
+  SHARED_ARGUMENT_MESSAGES,
   MAX_THREAD_PAGE_TOKEN_CHARS,
   keptDraftAttachments,
   keptDraftRecipients,
@@ -312,14 +313,11 @@ function nullableOptionalInputs<Shape extends z.ZodRawShape>(shape: Shape): Null
 }
 
 const idParam = z.string().min(1).max(MAX_ID_CHARS);
-// Agents often pass get_thread the 100 that list_emails and search_emails accept, so the error says the limit and
-// how to read more instead of only naming the bound.
-const threadPageSizeRange = `must be from 1 to ${MAX_THREAD_PAGE_SIZE}`;
 const threadPageSizeParam = z
   .number()
   .int()
-  .min(1, threadPageSizeRange)
-  .max(MAX_THREAD_PAGE_SIZE, `${threadPageSizeRange}. Pass nextPageToken as pageToken to read more`)
+  .min(1, SHARED_ARGUMENT_MESSAGES.get_thread.pageSize.too_small)
+  .max(MAX_THREAD_PAGE_SIZE, SHARED_ARGUMENT_MESSAGES.get_thread.pageSize.too_big)
   .optional()
   .describe(`Messages per page, from 1 to ${MAX_THREAD_PAGE_SIZE}. Defaults to ${DEFAULT_THREAD_PAGE_SIZE}.`);
 const accountIdParam = idParam
