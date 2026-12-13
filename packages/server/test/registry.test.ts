@@ -446,6 +446,18 @@ describe('AccountRegistry', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it('marks an IMAP connection test that runs out of time as a timeout', async () => {
+    const registry = new AccountRegistry(openDb(':memory:'), testConfig());
+    vi.spyOn(ImapProvider.prototype, 'testConnection').mockReturnValue(new Promise(() => undefined));
+    vi.spyOn(ImapProvider.prototype, 'close').mockResolvedValue();
+
+    await expect(registry.testImapCredentials('me@example.com', imapCredentials, undefined, 5)).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      message: 'The IMAP and SMTP connection test timed out.',
+      failure: { provider: 'imap', reason: 'request_timeout' },
+    });
+  });
+
   it('reauthorizes an IMAP account without changing its id or owner', () => {
     const db = openDb(':memory:');
     const registry = new AccountRegistry(db, testConfig());

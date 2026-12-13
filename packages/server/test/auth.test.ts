@@ -693,7 +693,12 @@ describe('member authentication', () => {
     });
     const headers = { authorization: `Bearer ${setup.session.token}`, 'content-type': 'application/json' };
     vi.spyOn(registry, 'testImapCredentials').mockRejectedValueOnce(
-      new EmailError('provider_unavailable', 'The IMAP server is unavailable.'),
+      new EmailError('provider_unavailable', 'The IMAP server is unavailable.', undefined, {
+        provider: 'imap',
+        phase: 'connect',
+        reason: 'connection_refused',
+        ioCode: 'ECONNREFUSED',
+      }),
     );
     const requestId = '4c32a2bb-2221-4a2a-905a-a48862125a00';
 
@@ -729,6 +734,9 @@ describe('member authentication', () => {
         connection_stage: 'provider_check',
         failure_kind: 'provider_error',
         http_status: 503,
+        failure_reason: 'connection_refused',
+        failure_phase: 'connect',
+        io_code: 'ECONNREFUSED',
       }),
     );
     expect(logger.warn).toHaveBeenCalledWith(

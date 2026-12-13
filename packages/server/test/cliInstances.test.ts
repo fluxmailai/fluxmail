@@ -478,6 +478,75 @@ describe('CLI instance profiles', () => {
     expect(JSON.stringify(failureProperties(error))).not.toContain('private.example');
   });
 
+  it('reports why a local IMAP connection check failed on the accounts add event', async () => {
+    const previousExitCode = process.exitCode;
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-cli-local-connect-failure-'));
+    vi.stubEnv('FLUXMAIL_DATA_DIR', dataDir);
+    vi.stubEnv('FLUXMAIL_ENCRYPTION_KEY', 'ab'.repeat(32));
+    vi.stubEnv('FLUXMAIL_TELEMETRY', '0');
+    vi.stubEnv('FLUXMAIL_IMAP_PASSWORD_FOR_TEST', 'private-imap-password');
+    const setupContext = createContext();
+    const setup = await setupInitialAdmin(setupContext.db, {
+      name: 'Local Owner',
+      email: 'local@example.com',
+      password: 'River42!',
+    });
+    (setupContext.db as unknown as { $client: { close(): void } }).$client.close();
+    saveLocalInstance('local');
+    saveSessionToken('local', setup.session.token);
+    vi.spyOn(ImapProvider.prototype, 'testConnection').mockRejectedValue(
+      new EmailError('provider_unavailable', 'connect ECONNREFUSED imap.private.example:993', undefined, {
+        provider: 'imap',
+        phase: 'connect',
+        reason: 'connection_refused',
+        ioCode: 'ECONNREFUSED',
+      }),
+    );
+    vi.spyOn(ImapProvider.prototype, 'close').mockResolvedValue();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const capture = vi.fn();
+    const telemetry = { capture, shutdown: vi.fn().mockResolvedValue(undefined) };
+
+    try {
+      await createCliProgram({ telemetry }).parseAsync([
+        'node',
+        'fluxmail',
+        '--instance',
+        'local',
+        'accounts',
+        'add',
+        'imap',
+        '--email',
+        'private-mailbox@example.com',
+        '--imap-host',
+        'imap.private.example',
+        '--smtp-host',
+        'smtp.private.example',
+        '--imap-password-env',
+        'FLUXMAIL_IMAP_PASSWORD_FOR_TEST',
+      ]);
+
+      expect(capture).toHaveBeenCalledWith(
+        'operation completed',
+        expect.objectContaining({
+          product_surface: 'cli',
+          operation: 'accounts add',
+          outcome: 'error',
+          error_code: 'provider_unavailable',
+          connection_stage: 'provider_check',
+          provider: 'imap',
+          failure_reason: 'connection_refused',
+          failure_phase: 'connect',
+          io_code: 'ECONNREFUSED',
+        }),
+      );
+      const captured = JSON.stringify(capture.mock.calls);
+      expect(captured).not.toMatch(/private\.example|private-mailbox|private-imap-password/);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it.each([
     ['a stream error', new TypeError('terminated'), undefined],
     [

@@ -582,6 +582,8 @@ export class AccountRegistry {
                 new EmailError(
                   'provider_unavailable',
                   verifySmtp ? 'The IMAP and SMTP connection test timed out.' : 'The IMAP folder validation timed out.',
+                  undefined,
+                  { provider: 'imap', reason: 'request_timeout' },
                 ),
               ),
             timeoutMs,
