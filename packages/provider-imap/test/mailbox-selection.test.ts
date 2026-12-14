@@ -46,9 +46,15 @@ const refusals: Partial<Record<Selection, string>> = {
 
 /**
  * Real ImapFlow connections against a synthetic server, with a scripted SELECT response per connection. A list
- * scripts each SELECT on that connection in turn, and its last entry answers the rest.
+ * scripts each SELECT on that connection in turn, and its last entry answers the rest. With gone, the server
+ * lists no folder by name and refuses STATUS, as for a folder another mail app deleted.
  */
-async function mailbox(selections: Array<Selection | Selection[]>, failStore = false, failStoreCommand = false) {
+async function mailbox(
+  selections: Array<Selection | Selection[]>,
+  failStore = false,
+  failStoreCommand = false,
+  gone = false,
+) {
   const sockets = new Set<Socket>();
   const commands: Array<{ connection: number; command: string }> = [];
   let connections = 0;
@@ -73,7 +79,10 @@ async function mailbox(selections: Array<Selection | Selection[]>, failStore = f
         const command = words.join(' ').toUpperCase();
         commands.push({ connection, command });
         if (command.startsWith('LIST')) {
-          socket.write(`* LIST (\\HasNoChildren) "/" INBOX\r\n${tag} OK done\r\n`);
+          if (gone && !command.includes('*')) socket.write(`${tag} OK done\r\n`);
+          else socket.write(`* LIST (\\HasNoChildren) "/" INBOX\r\n${tag} OK done\r\n`);
+        } else if (command.startsWith('STATUS') && gone) {
+          socket.write(`${tag} NO Mailbox does not exist\r\n`);
         } else if (command.startsWith('SELECT')) {
           const selection = script[Math.min(selects++, script.length - 1)]!;
           const refusal = refusals[selection];
@@ -242,15 +251,88 @@ describe('IMAP selection recovery', () => {
     }
   });
 
-  it('does not select again when the folder does not exist', async () => {
+  it('reports mail in a folder the server says does not exist as not found, after one SELECT', async () => {
     const test = await mailbox(['nonexistent', 'ok']);
     try {
-      await expect(test.provider.getThread('t1')).rejects.toMatchObject({
-        code: 'provider_unavailable',
+      await expect(test.provider.getMessage('m1')).rejects.toMatchObject({
+        code: 'not_found',
+        message: expect.stringContaining('no longer has the folder "INBOX"'),
         failure: { phase: 'select', reason: 'server_no', responseCode: 'NONEXISTENT' },
       });
       expect(selects(test)).toBe(1);
+      expect(test.commands.some(({ command }) => command.startsWith('STATUS'))).toBe(false);
       expect(test.connections()).toBe(1);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('leaves mail in a folder that does not exist out of its thread', async () => {
+    const test = await mailbox(['nonexistent', 'ok']);
+    try {
+      await expect(test.provider.getThread('t1')).rejects.toMatchObject({ code: 'not_found' });
+      expect(test.connections()).toBe(1);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('reports mail as not found when a refusal without a code is for a folder the server no longer lists', async () => {
+    const test = await mailbox([['no', 'no']], false, false, true);
+    try {
+      await expect(test.provider.getMessage('m1')).rejects.toMatchObject({
+        code: 'not_found',
+        failure: { phase: 'select', reason: 'server_no' },
+      });
+      expect(selects(test)).toBe(2);
+      expect(test.commands.filter(({ command }) => command.startsWith('STATUS'))).toHaveLength(1);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it.each(['no', 'trycreate'] as const)(
+    'keeps a %s refusal for a folder that still exists as unavailable',
+    async (refusal) => {
+      const test = await mailbox([[refusal, refusal]]);
+      try {
+        await expect(test.provider.getMessage('m1')).rejects.toMatchObject({
+          code: 'provider_unavailable',
+          failure: { phase: 'select', reason: 'server_no' },
+        });
+        expect(test.commands.filter(({ command }) => command.startsWith('STATUS'))).toHaveLength(1);
+      } finally {
+        await test.close();
+      }
+    },
+  );
+
+  it('fails a change to mail in a folder that does not exist as not found', async () => {
+    const test = await mailbox(['nonexistent']);
+    try {
+      await expect(test.provider.modify(['m1'], 'markRead')).rejects.toMatchObject({ code: 'not_found' });
+      expect(test.commands.some(({ command }) => command.includes('STORE'))).toBe(false);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('keeps a change that reached another folder first as unavailable, so it is not tried again', async () => {
+    const test = await mailbox([['ok', 'nonexistent']]);
+    test.store.rows.set('m2', {
+      id: 'm2',
+      accountId: 'a1',
+      mailboxPath: 'Gone',
+      uidValidity: '1',
+      uid: 1,
+      threadId: 't2',
+    });
+    try {
+      await expect(test.provider.modify(['m1', 'm2'], 'markRead')).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { phase: 'select', reason: 'server_no', responseCode: 'NONEXISTENT' },
+      });
+      expect(test.commands.filter(({ command }) => command.includes('STORE'))).toHaveLength(1);
     } finally {
       await test.close();
     }
