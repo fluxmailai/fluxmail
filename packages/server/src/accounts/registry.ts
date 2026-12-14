@@ -46,6 +46,11 @@ interface CredentialState {
 }
 
 export const IMAP_CONNECTION_TEST_TIMEOUT_MS = 30_000;
+/**
+ * How long a list or search leaves its IMAP connection signed in for the next one. Most follow within a
+ * minute. The connection holds one of the account's places on the mail server meanwhile, so it isn't kept longer.
+ */
+export const IMAP_SEARCH_CONNECTION_IDLE_MS = 60_000;
 
 export class AccountRegistry {
   private readonly providers = new Map<string, { provider: EmailProvider } & CredentialState>();
@@ -212,10 +217,13 @@ export class AccountRegistry {
                 store: new SqliteImapStateStore(this.db, accountId),
                 resolveSender: (email) => this.resolveConfiguredSender(accountId, email),
                 imapFactory: (options) => new TimedImapFlow(options),
+                searchConnectionIdleMs: IMAP_SEARCH_CONNECTION_IDLE_MS,
               })
             : undefined;
     if (!provider)
       throw new EmailError('unsupported_capability', `Provider "${account.provider}" is not supported yet`);
+    // Credentials another process changed leave a provider signed in with the old ones.
+    if (cached) this.evictProvider(accountId);
     this.providers.set(accountId, { provider, ...credentialState });
     return provider;
   }

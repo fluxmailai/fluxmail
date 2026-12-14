@@ -265,6 +265,23 @@ describe('AccountRegistry', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it('closes the provider it replaces after another process changed the credentials', () => {
+    const db = openDb(':memory:');
+    const registry = new AccountRegistry(db, testConfig());
+    const owner = addMember(db, { name: 'Owner' });
+    const account = registry.addImapAccount('me@example.com', imapCredentials, undefined, owner.id);
+    const first = registry.getProvider(account.id);
+    const close = vi.spyOn(ImapProvider.prototype, 'close').mockResolvedValue();
+    db.update(accountCredentials).set({ revision: 2 }).run();
+
+    const second = registry.getProvider(account.id);
+
+    expect(second).not.toBe(first);
+    expect(close).toHaveBeenCalledOnce();
+    expect(close.mock.contexts[0]).toBe(first);
+    expect(registry.getProvider(account.id)).toBe(second);
+  });
+
   it('adds an Outlook account with encrypted Graph credentials and Outlook capabilities', () => {
     const config = testConfig();
     const db = openDb(':memory:');

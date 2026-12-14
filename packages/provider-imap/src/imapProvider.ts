@@ -187,6 +187,12 @@ export interface ImapProviderOptions {
   credentials: ImapCredentials;
   store: ImapStateStore;
   imapFactory?: (options: ImapFlowOptions) => ImapFlow;
+  /**
+   * How long the connection of a finished list or search stays signed in for the next one, which then skips
+   * connecting, signing in and listing the folders. Unset, each list or search with a signal opens its own
+   * connection and closes it. Leave it unset when imapFactory lends connections that it reuses itself.
+   */
+  searchConnectionIdleMs?: number;
   smtpFactory?: (credentials: ImapCredentials['smtp']) => Transporter;
   resolveSender?: (email: string) => EmailAddress | undefined;
 }
@@ -530,6 +536,41 @@ function uidRanges(uids: number[]): string[] {
   return ranges;
 }
 
+/** Connections with a search still running that its caller stopped waiting for. They can't be used again. */
+const abandonedSearches = new WeakSet<ImapFlow>();
+
+/**
+ * How long a kept search connection gets to answer before the search that would reuse it connects again
+ * instead. A connection whose network went away, such as after a change of Wi-Fi, still looks open and
+ * would answer nothing until the search's own deadline.
+ */
+const KEPT_CONNECTION_CHECK_MS = 2_000;
+
+/** Kept connections that have just answered a check, which also told them of mail that arrived or left. */
+const justChecked = new WeakSet<ImapFlow>();
+
+/** Whether the connection answers a NOOP in time. imapflow resolves a NOOP on a connection that dropped. */
+async function answers(client: ImapFlow, signal: AbortSignal): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const answered = await untilAborted(
+      Promise.race([
+        client.noop().then(() => true),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(() => resolve(false), KEPT_CONNECTION_CHECK_MS);
+        }),
+      ]),
+      signal,
+    );
+    return answered && client.usable;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Run a server-side search, resolving undefined if it is still running at the
  * deadline. The caller must close the connection after an abandoned search.
@@ -544,12 +585,14 @@ async function searchUntil(
   pending.catch(() => {});
   let timer: NodeJS.Timeout | undefined;
   try {
-    return await Promise.race([
+    const answer = await Promise.race([
       pending,
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), Math.max(0, deadlineAt - Date.now()));
       }),
     ]);
+    if (answer === undefined) abandonedSearches.add(client);
+    return answer;
   } finally {
     clearTimeout(timer);
   }
@@ -1101,6 +1144,8 @@ export class ImapProvider implements EmailProvider {
   private imap?: ImapFlow;
   private connectingImap?: ImapFlow;
   private imapConnection?: Promise<ImapFlow>;
+  /** The connection of the last list or search, kept signed in for the next one. */
+  private idleSearch?: { client: ImapFlow; timer: NodeJS.Timeout };
   private smtp?: Transporter;
   private resolved?: ResolvedFolders;
   /** Counts close() calls, so a reconnect that waited doesn't reopen a closed provider. */
@@ -1143,6 +1188,7 @@ export class ImapProvider implements EmailProvider {
     this.imapConnection = undefined;
     this.resolved = undefined;
     this.closes += 1;
+    this.closeIdleSearch();
     if (connecting && connecting !== imap) connecting.close();
     if (imap && imap !== connecting) imap.close();
     this.smtp?.close();
@@ -1177,7 +1223,11 @@ export class ImapProvider implements EmailProvider {
           try {
             return await this.connect();
           } catch (error) {
-            if (attempt > 0 || error instanceof ClosedDuringSetupError || !isDroppedConnection(error)) throw error;
+            // The kept search connection may hold the place on the server that this one needs, which a
+            // server can refuse in more ways than dropping the connection.
+            const freed = this.closeIdleSearch();
+            if (attempt > 0 || error instanceof ClosedDuringSetupError || !(freed || isDroppedConnection(error)))
+              throw error;
             await reconnectDelay();
             if (this.closes !== closes) throw error;
           }
@@ -1187,6 +1237,51 @@ export class ImapProvider implements EmailProvider {
       }
     })();
     return this.imapConnection;
+  }
+
+  /** The kept search connection, if it still answers. The caller then owns it. */
+  private async takeIdleSearch(signal: AbortSignal): Promise<ImapFlow | undefined> {
+    const idle = this.idleSearch;
+    if (!idle) return undefined;
+    this.idleSearch = undefined;
+    clearTimeout(idle.timer);
+    const client = idle.client;
+    let alive = false;
+    try {
+      alive = client.usable && (await answers(client, signal));
+    } finally {
+      // Also when the caller gave up during the check.
+      if (!alive) client.close();
+    }
+    if (!alive) return undefined;
+    justChecked.add(client);
+    return client;
+  }
+
+  /**
+   * Keep a finished search's connection for the next list or search. One is kept, so searches that ran at the
+   * same time don't hold more of the server's connection limit than the one that finished first.
+   */
+  private keepIdleSearch(client: ImapFlow, idleMs: number): void {
+    if (this.idleSearch) {
+      client.close();
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (this.idleSearch?.client === client) this.closeIdleSearch();
+    }, idleMs);
+    timer.unref();
+    this.idleSearch = { client, timer };
+  }
+
+  /** Closes the kept search connection. Returns whether there was one. */
+  private closeIdleSearch(): boolean {
+    const idle = this.idleSearch;
+    if (!idle) return false;
+    this.idleSearch = undefined;
+    clearTimeout(idle.timer);
+    idle.client.close();
+    return true;
   }
 
   private newClient(): ImapFlow {
@@ -1810,7 +1905,9 @@ export class ImapProvider implements EmailProvider {
         if (selectAgain && client.mailbox && !client.mailbox.uidValidity)
           await imapStep('select', () => client.mailboxOpen(path));
         // imapflow skips SELECT for the folder that is already open.
-        if (refresh && opened && client.mailbox === opened) await imapStep('select', () => client.noop());
+        // A kept connection that was just checked has heard of them already.
+        if (refresh && opened && client.mailbox === opened && !justChecked.delete(client))
+          await imapStep('select', () => client.noop());
         const uidValidity = client.mailbox && client.mailbox.uidValidity?.toString();
         if (!uidValidity) {
           throw new EmailError('provider_unavailable', `Mailbox ${path} has no UIDVALIDITY`, undefined, {
@@ -1986,26 +2083,46 @@ export class ImapProvider implements EmailProvider {
   async listMessages(query: EmailQuery, page?: PageOpts): Promise<MessageSearchPage> {
     if (!page?.signal) return this.listMessagesWithClient(query, page);
     const signal = page.signal;
+    const idleMs = this.options.searchConnectionIdleMs;
     for (let attempt = 0; ; attempt++) {
-      const client = this.newClient();
+      const closes = this.closes;
+      // The connection the last search left, on the first try only.
+      const kept = attempt === 0 && idleMs !== undefined ? await this.takeIdleSearch(signal) : undefined;
+      const client = kept ?? this.newClient();
       const close = () => client.close();
       signal.addEventListener('abort', close, { once: true });
-      let connected = false;
+      // A kept connection has answered a check, so it counts as open.
+      let connected = kept !== undefined;
+      // Whether the connection answered everything the call sent it.
+      let settled = false;
       try {
         signal.throwIfAborted();
-        await imapStep('connect', () => untilAborted(client.connect(), signal));
+        if (!kept) await imapStep('connect', () => untilAborted(client.connect(), signal));
         connected = true;
         signal.throwIfAborted();
-        return await this.listMessagesWithClient(query, page, client);
+        const result = await this.listMessagesWithClient(query, page, client);
+        settled = true;
+        return result;
       } catch (error) {
+        // A connection kept since this one started may hold the place on the server that it needs.
+        const freed = !connected && this.closeIdleSearch();
         signal.throwIfAborted();
         const mapped = mapImapError(error);
+        // A call the server answered with a refusal of its own, such as a folder that doesn't exist, leaves
+        // the connection as good as before.
+        settled = mapped.code === 'not_found' || mapped.code === 'invalid_request';
         // The search runs on its own connection. When the server drops it
         // while it opens, such as at its connection limit, connect once more.
-        if (attempt > 0 || connected || !isDroppedConnection(mapped)) throw mapped;
+        if (attempt > 0 || connected || !(freed || isDroppedConnection(mapped))) throw mapped;
       } finally {
         signal.removeEventListener('abort', close);
-        client.close();
+        justChecked.delete(client);
+        // Only a connection that answered everything it was sent is kept. An
+        // abandoned search is still running on its connection.
+        const reusable =
+          settled && client.usable && !signal.aborted && this.closes === closes && !abandonedSearches.has(client);
+        if (reusable && idleMs !== undefined) this.keepIdleSearch(client, idleMs);
+        else client.close();
       }
       await untilAborted(reconnectDelay(), signal);
     }
