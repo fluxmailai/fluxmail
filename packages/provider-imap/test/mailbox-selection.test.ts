@@ -351,6 +351,26 @@ describe('IMAP selection recovery', () => {
     }
   });
 
+  it('fails a stored thread page that cannot leave out a folder that does not exist', async () => {
+    const test = await mailbox([['ok', 'nonexistent']]);
+    test.store.rows.set('m2', {
+      id: 'm2',
+      accountId: 'a1',
+      mailboxPath: 'Gone',
+      uidValidity: '1',
+      uid: 1,
+      threadId: 't1',
+    });
+    try {
+      await expect(test.provider.getThread('t1', { storedOnly: true })).rejects.toMatchObject({
+        code: 'not_found',
+        failure: { phase: 'select', responseCode: 'NONEXISTENT' },
+      });
+    } finally {
+      await test.close();
+    }
+  });
+
   it('fails a flag change as not found when its other folder changed first, since flags can be set again', async () => {
     const test = await mailbox([['ok', 'nonexistent']]);
     test.store.rows.set('m2', {

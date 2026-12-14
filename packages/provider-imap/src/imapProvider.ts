@@ -2867,8 +2867,9 @@ export class ImapProvider implements EmailProvider {
             unreadableMessage ??= error;
             continue;
           }
-          // A message another mail app deleted is left out.
-          if (!(error instanceof EmailError) || error.code !== 'not_found') throw error;
+          // A message another mail app deleted is left out. A removed folder fails a page that can't leave it out.
+          if (!(error instanceof EmailError) || error.code !== 'not_found' || error instanceof StoredFolderGoneError)
+            throw error;
         }
       }
     };
