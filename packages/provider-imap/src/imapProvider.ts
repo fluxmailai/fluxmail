@@ -736,6 +736,18 @@ function unreadableFolder(error: unknown): error is EmailError {
   );
 }
 
+/** Stored mail whose folder the server no longer has, such as one another mail app renamed or deleted. */
+class StoredFolderGoneError extends EmailError {
+  constructor(path: string, failure: EmailError['failure']) {
+    super(
+      'not_found',
+      `The mail server no longer has the folder "${path}", where Fluxmail last found this mail. Another mail app may have renamed or deleted it.`,
+      undefined,
+      failure,
+    );
+  }
+}
+
 function folderUnavailable(path: string): SearchDiagnostic {
   return {
     code: 'folder_unavailable',
@@ -1878,10 +1890,37 @@ export class ImapProvider implements EmailProvider {
    * Opens a folder to act on stored UIDs. When the connection already had it
    * open, a NOOP first collects what other sessions changed since, such as a
    * draft another mail app deleted, because the server reports those changes
-   * only between commands.
+   * only between commands. A folder the server no longer has, such as one
+   * another mail app renamed or deleted, fails as not_found.
    */
-  private withCurrentMailbox<T>(path: string, fn: (client: ImapFlow, uidValidity: string) => Promise<T>): Promise<T> {
-    return this.withMailbox(path, fn, undefined, true);
+  private async withCurrentMailbox<T>(
+    path: string,
+    fn: (client: ImapFlow, uidValidity: string) => Promise<T>,
+  ): Promise<T> {
+    const closes = this.closes;
+    try {
+      return await this.withMailbox(path, fn, undefined, true);
+    } catch (error) {
+      if (error instanceof EmailError && this.closes === closes && (await this.folderGone(error, path)))
+        throw new StoredFolderGoneError(path, error.failure);
+      throw error;
+    }
+  }
+
+  /**
+   * Whether the server refused to open path because it no longer has the folder. Servers that don't say so
+   * with NONEXISTENT get a STATUS: imapflow then lists the folder and reports NotFound when nothing is listed.
+   */
+  private async folderGone(error: EmailError, path: string): Promise<boolean> {
+    const failure = error.failure;
+    if (failure?.phase !== 'select' || failure.reason !== 'server_no') return false;
+    if (failure.responseCode === 'NONEXISTENT') return true;
+    try {
+      await (await this.client()).status(path, { messages: true });
+      return false;
+    } catch (probe) {
+      return (probe as { code?: string } | undefined)?.code === 'NotFound';
+    }
   }
 
   private async withMailbox<T>(
@@ -2814,7 +2853,13 @@ export class ImapProvider implements EmailProvider {
           const message = await this.fetchLocation(location, true, false, removed);
           byId.set(message.id, message);
         } catch (error) {
-          if (skipUnreadable && unreadableFolder(error) && this.closes === closes) {
+          // A folder another mail app removed is left out like one that can't be opened, so the thread says it's
+          // incomplete and its other messages there aren't tried again.
+          if (
+            skipUnreadable &&
+            (unreadableFolder(error) || error instanceof StoredFolderGoneError) &&
+            this.closes === closes
+          ) {
             leaveOut(location.mailboxPath, error);
             continue;
           }
@@ -2822,8 +2867,9 @@ export class ImapProvider implements EmailProvider {
             unreadableMessage ??= error;
             continue;
           }
-          // A message another mail app deleted is left out.
-          if (!(error instanceof EmailError) || error.code !== 'not_found') throw error;
+          // A message another mail app deleted is left out. A removed folder fails a page that can't leave it out.
+          if (!(error instanceof EmailError) || error.code !== 'not_found' || error instanceof StoredFolderGoneError)
+            throw error;
         }
       }
     };
@@ -3435,36 +3481,55 @@ export class ImapProvider implements EmailProvider {
     action: ModifyAction,
     destination: string | undefined,
   ): Promise<void> {
+    let moved = false;
     for (const [path, stored] of groups) {
-      await this.withCurrentMailbox(path, async (client, uidValidity) => {
-        const group = await this.currentLocations(client, stored, uidValidity);
-        // Nothing is left to change for messages another mail app deleted.
-        if (!group.length) return;
-        const uids = group.map((location) => location.uid);
-        if (action === 'markRead') await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
-        else if (action === 'markUnread') await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
-        else if (action === 'star') await client.messageFlagsAdd(uids, ['\\Flagged'], { uid: true });
-        else if (action === 'unstar') await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
-        else if (action === 'delete') {
-          await client.messageDelete(uids, { uid: true });
-          await Promise.all(group.map((location) => this.options.store.remove(location.id)));
-        } else if (destination !== undefined) {
-          if (destination === path) return;
-          const moved = await client.messageMove(uids, destination, { uid: true });
-          if (moved && moved.uidMap && moved.uidValidity) {
-            const uidValidity = moved.uidValidity.toString();
-            await this.saveLocations(
-              group.flatMap((location) => {
-                const uid = moved.uidMap!.get(location.uid);
-                return uid ? [{ ...location, mailboxPath: destination, uidValidity, uid }] : [];
-              }),
-            );
-          } else {
-            await Promise.all(group.map((location) => this.options.store.remove(location.id)));
-          }
-        }
-      });
+      try {
+        if ((await this.changeGroup(path, stored, action, destination)) && destination !== undefined) moved = true;
+      } catch (error) {
+        // The caller tries each message again after a not_found, which only holds before any mail moved: a
+        // move without UIDPLUS forgets where the moved messages went, so they would come back not found.
+        if (moved && error instanceof EmailError && error.code === 'not_found')
+          throw new EmailError('provider_unavailable', error.message, undefined, error.failure);
+        throw error;
+      }
     }
+  }
+
+  private async changeGroup(
+    path: string,
+    stored: ImapMessageLocation[],
+    action: ModifyAction,
+    destination: string | undefined,
+  ): Promise<boolean> {
+    return this.withCurrentMailbox(path, async (client, uidValidity) => {
+      const group = await this.currentLocations(client, stored, uidValidity);
+      // Nothing is left to change for messages another mail app deleted.
+      if (!group.length) return false;
+      const uids = group.map((location) => location.uid);
+      if (action === 'markRead') await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
+      else if (action === 'markUnread') await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
+      else if (action === 'star') await client.messageFlagsAdd(uids, ['\\Flagged'], { uid: true });
+      else if (action === 'unstar') await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
+      else if (action === 'delete') {
+        await client.messageDelete(uids, { uid: true });
+        await Promise.all(group.map((location) => this.options.store.remove(location.id)));
+      } else if (destination !== undefined) {
+        if (destination === path) return false;
+        const moved = await client.messageMove(uids, destination, { uid: true });
+        if (moved && moved.uidMap && moved.uidValidity) {
+          const uidValidity = moved.uidValidity.toString();
+          await this.saveLocations(
+            group.flatMap((location) => {
+              const uid = moved.uidMap!.get(location.uid);
+              return uid ? [{ ...location, mailboxPath: destination, uidValidity, uid }] : [];
+            }),
+          );
+        } else {
+          await Promise.all(group.map((location) => this.options.store.remove(location.id)));
+        }
+      }
+      return true;
+    });
   }
 
   async getAttachment(
