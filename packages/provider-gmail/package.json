@@ -43,7 +43,7 @@
     "@fluxmail/core": "workspace:*",
     "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.2",
-    "nodemailer": "^10.6.1",
+    "nodemailer": "^10.6.4",
     "postal-mime": "^4.2.1"
   }
 }

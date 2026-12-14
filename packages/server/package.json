@@ -86,7 +86,7 @@
     "hono": "^4.13.23",
     "imapflow": "^2.12.2",
     "mime-types": "^3.0.2",
-    "nodemailer": "^10.6.1",
+    "nodemailer": "^10.6.4",
     "postal-mime": "^4.2.1",
     "posthog-node": "^6.2.0",
     "smol-toml": "^1.9.1",
