@@ -1,6 +1,6 @@
 services:
   mailbox:
-    image: greenmail/standalone:2.1.17
+    image: greenmail/standalone:2.1.18
     environment:
       GREENMAIL_OPTS: >-
         -Dgreenmail.setup.test.all
