@@ -736,14 +736,16 @@ function unreadableFolder(error: unknown): error is EmailError {
   );
 }
 
-/** The error for stored mail whose folder the server no longer has. */
-function storedFolderGone(path: string, failure: EmailError['failure']): EmailError {
-  return new EmailError(
-    'not_found',
-    `The mail server no longer has the folder "${path}", where Fluxmail last found this mail. Another mail app may have renamed or deleted the folder. Search for the mail again to get its current ID.`,
-    undefined,
-    failure,
-  );
+/** Stored mail whose folder the server no longer has, such as one another mail app renamed or deleted. */
+class StoredFolderGoneError extends EmailError {
+  constructor(path: string, failure: EmailError['failure']) {
+    super(
+      'not_found',
+      `The mail server no longer has the folder "${path}", where Fluxmail last found this mail. Another mail app may have renamed or deleted it.`,
+      undefined,
+      failure,
+    );
+  }
 }
 
 function folderUnavailable(path: string): SearchDiagnostic {
@@ -1900,7 +1902,7 @@ export class ImapProvider implements EmailProvider {
       return await this.withMailbox(path, fn, undefined, true);
     } catch (error) {
       if (error instanceof EmailError && this.closes === closes && (await this.folderGone(error, path)))
-        throw storedFolderGone(path, error.failure);
+        throw new StoredFolderGoneError(path, error.failure);
       throw error;
     }
   }
@@ -2851,7 +2853,13 @@ export class ImapProvider implements EmailProvider {
           const message = await this.fetchLocation(location, true, false, removed);
           byId.set(message.id, message);
         } catch (error) {
-          if (skipUnreadable && unreadableFolder(error) && this.closes === closes) {
+          // A folder another mail app removed is left out like one that can't be opened, so the thread says it's
+          // incomplete and its other messages there aren't tried again.
+          if (
+            skipUnreadable &&
+            (unreadableFolder(error) || error instanceof StoredFolderGoneError) &&
+            this.closes === closes
+          ) {
             leaveOut(location.mailboxPath, error);
             continue;
           }
@@ -3472,15 +3480,14 @@ export class ImapProvider implements EmailProvider {
     action: ModifyAction,
     destination: string | undefined,
   ): Promise<void> {
-    let changed = false;
+    let moved = false;
     for (const [path, stored] of groups) {
       try {
-        await this.changeGroup(path, stored, action, destination);
-        changed = true;
+        if ((await this.changeGroup(path, stored, action, destination)) && destination !== undefined) moved = true;
       } catch (error) {
-        // The caller tries each message again after a not_found, which only holds before anything changed.
-        // A move without UIDPLUS forgets where the moved messages went, so they would come back not found.
-        if (changed && error instanceof EmailError && error.code === 'not_found')
+        // The caller tries each message again after a not_found, which only holds before any mail moved: a
+        // move without UIDPLUS forgets where the moved messages went, so they would come back not found.
+        if (moved && error instanceof EmailError && error.code === 'not_found')
           throw new EmailError('provider_unavailable', error.message, undefined, error.failure);
         throw error;
       }
@@ -3492,11 +3499,11 @@ export class ImapProvider implements EmailProvider {
     stored: ImapMessageLocation[],
     action: ModifyAction,
     destination: string | undefined,
-  ): Promise<void> {
-    await this.withCurrentMailbox(path, async (client, uidValidity) => {
+  ): Promise<boolean> {
+    return this.withCurrentMailbox(path, async (client, uidValidity) => {
       const group = await this.currentLocations(client, stored, uidValidity);
       // Nothing is left to change for messages another mail app deleted.
-      if (!group.length) return;
+      if (!group.length) return false;
       const uids = group.map((location) => location.uid);
       if (action === 'markRead') await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
       else if (action === 'markUnread') await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
@@ -3506,7 +3513,7 @@ export class ImapProvider implements EmailProvider {
         await client.messageDelete(uids, { uid: true });
         await Promise.all(group.map((location) => this.options.store.remove(location.id)));
       } else if (destination !== undefined) {
-        if (destination === path) return;
+        if (destination === path) return false;
         const moved = await client.messageMove(uids, destination, { uid: true });
         if (moved && moved.uidMap && moved.uidValidity) {
           const uidValidity = moved.uidValidity.toString();
@@ -3520,6 +3527,7 @@ export class ImapProvider implements EmailProvider {
           await Promise.all(group.map((location) => this.options.store.remove(location.id)));
         }
       }
+      return true;
     });
   }
 

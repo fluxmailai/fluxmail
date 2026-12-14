@@ -219,6 +219,27 @@ describe('SendScheduler', () => {
     );
   });
 
+  it('says when the folder an IMAP draft was in is gone, and stops retrying', async () => {
+    send.mockRejectedValue(
+      new EmailError('not_found', 'The mail server no longer has the folder "Drafts".', undefined, {
+        provider: 'imap',
+        phase: 'select',
+        reason: 'server_no',
+        responseCode: 'NONEXISTENT',
+      }),
+    );
+    const row = createScheduledSend(db, { accountId: 'acct_1', draftId: 'draft_1', sendAt: Date.now() - 1_000 });
+    scheduler.start();
+    await settle();
+
+    expect(getScheduledSend(db, row.id)).toMatchObject({
+      status: 'failed',
+      lastError: expect.stringContaining("can't find the folder this draft was in"),
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("stops retrying a draft the mail server's replies make unreadable", async () => {
     const coordinator = new DeliveryCoordinator(db);
     const preflight = vi.fn().mockRejectedValue(
