@@ -4,12 +4,18 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-14
+
 ### Changed
 
 - [MCP] Explain a rejected tool argument in plain words in the `invalid_request` error, such as `messageId: is required`, `category: must be one of "bug", "feature" or "other"` or `messageIds: must have from 1 to 100 items`, in place of the validator's generic text ([#419](https://github.com/fluxmailai/fluxmail/pull/419))
+- [MCP / CLI / REST] Keep an IMAP mailbox's connection open for 60 seconds after a listing or search, so the next listing or search skips connecting and signing in ([#422](https://github.com/fluxmailai/fluxmail/pull/422))
 
 ### Fixed
 
+- [MCP / CLI / REST] Fail with `not_found` instead of `provider_unavailable` when reading or changing IMAP mail whose folder another mail app renamed or deleted. A thread leaves that folder out and reports `incomplete: true`, and a scheduled send whose draft folder is gone says so ([#423](https://github.com/fluxmailai/fluxmail/pull/423))
+- [MCP / CLI / REST] Fail a scheduled send at once when the IMAP server's reply for its draft can't be read, instead of retrying it until it runs out of attempts. Its `lastError` says to send the draft from the mail provider's own app ([#418](https://github.com/fluxmailai/fluxmail/pull/418))
+- [MCP / CLI / REST] Close a mailbox's open IMAP connections when another Fluxmail process changes its credentials. They stayed open next to the new ones and could use up the mail server's connection limit ([#422](https://github.com/fluxmailai/fluxmail/pull/422))
 - [MCP] Say in `get_thread`'s `invalid_request` error that `pageSize` takes 1 to 25, and when it's too big, that `nextPageToken` reads the rest. The tool's `pageSize` now describes the same limit, since agents often passed the 100 that `list_emails` accepts ([#417](https://github.com/fluxmailai/fluxmail/pull/417))
 
 ## [0.35.2] - 2026-12-13
@@ -747,7 +753,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.35.2...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.36.0...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -794,3 +800,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.35.0]: https://github.com/fluxmailai/fluxmail/compare/v0.34.2...v0.35.0
 [0.35.1]: https://github.com/fluxmailai/fluxmail/compare/v0.35.0...v0.35.1
 [0.35.2]: https://github.com/fluxmailai/fluxmail/compare/v0.35.1...v0.35.2
+[0.36.0]: https://github.com/fluxmailai/fluxmail/compare/v0.35.2...v0.36.0
