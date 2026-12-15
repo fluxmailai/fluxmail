@@ -12,7 +12,7 @@ Use the latest Opus (the `opus` alias) at `high` effort for every review.
 
 Run a security review as well when the branch changes a file in one of these paths:
 
-- Licensing and quota gates: `packages/server/src/licensing/`, `packages/server/src/mcp/buildServer.ts`
+- Licensing and quota gates: `packages/server/src/licensing/`, `packages/server/src/mcp/buildServer.ts`, `packages/server/src/operations/`
 - Accounts, sign-in and access: `packages/server/src/auth.ts`, `packages/server/src/authorization.ts`, `packages/server/src/permissions.ts`, `packages/server/src/accounts/`, `packages/server/src/oauth/`, `packages/server/src/http/`, `packages/server/src/storage/`, `packages/server/src/cliCloudAuth.ts`, `packages/server/src/cliCloudClient.ts`, `packages/server/src/cliInstances.ts`, `packages/core/src/access/`
 - Sending, launchers, dependencies and CI: `packages/server/src/service/`, `mcpb/launch.mjs`, `integrations/claude-code/launch.mjs`, `scripts/claude-code-plugin.mjs`, `pnpm-workspace.yaml`, `.github/workflows/`, `.github/actions/`
 

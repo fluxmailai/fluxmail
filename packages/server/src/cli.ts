@@ -2938,8 +2938,13 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
       );
       process.exitCode = cliExitCode(code);
     },
-    reportPartialFailure: (code, failure) => {
+    reportPartialFailure: (code, failure, message) => {
       finishCliOperation(program, 'error', code, undefined, failure);
+      if (message) {
+        console.error(
+          selectedFormat() === 'table' ? `Error [${code}]: ${message}` : JSON.stringify({ error: { code, message } }),
+        );
+      }
       process.exitCode = cliExitCode(code);
     },
     recordProperties: (properties) => recordCliOperationProperties(program, properties),

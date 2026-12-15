@@ -1,20 +1,73 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { MAIL_PROVIDERS, type Provider } from '@fluxmail/core';
 
 /** Steps of a mail operation whose time is worth seeing on its own. */
 export type TimedStep = 'imap_connect' | 'imap_list' | 'imap_select' | 'imap_search' | 'imap_fetch' | 'imap_other';
+
+/** Why a list or search page stopped before the end of its results. */
+export const INCOMPLETE_REASONS = ['scan_limit', 'provider_limit', 'time_limit'] as const;
+export type IncompleteReason = (typeof INCOMPLETE_REASONS)[number];
 
 interface OperationTiming {
   /** Time in steps that have finished. */
   finished: Partial<Record<TimedStep, number>>;
   /** Steps still running, such as a search that a timeout abandoned. */
   running: Set<{ step: TimedStep; started: number }>;
+  /** The mail providers of the mailboxes the operation used. */
+  providers: Set<Provider>;
+  /** What the operation's list or search pages returned, taken together. */
+  search?: { exhausted: boolean; incompleteReason?: IncompleteReason };
 }
 
 const timing = new AsyncLocalStorage<OperationTiming>();
 
-/** Run one MCP or REST operation, collecting the time its steps take. */
+/** Run one MCP or REST operation, collecting the time its steps take and what its mailboxes are. */
 export function withOperationTiming<T>(run: () => T): T {
-  return timing.run({ finished: {}, running: new Set() }, run);
+  return timing.run({ finished: {}, running: new Set(), providers: new Set() }, run);
+}
+
+/** Record the provider of a mailbox the current operation uses. */
+export function noteOperationProvider(provider: Provider): void {
+  timing.getStore()?.providers.add(provider);
+}
+
+/**
+ * Record a list or search page the current operation returns. A batch records one per mailbox and then
+ * its own result, so the operation is exhausted only when every one of them is.
+ */
+export function noteSearchPage(page: { exhausted: boolean; incompleteReason?: string }): void {
+  const current = timing.getStore();
+  if (!current) return;
+  // A batch reports the reason of the first page that stopped early.
+  const reason = current.search?.incompleteReason ?? INCOMPLETE_REASONS.find((item) => item === page.incompleteReason);
+  current.search = {
+    exhausted: (current.search?.exhausted ?? true) && page.exhausted,
+    ...(reason ? { incompleteReason: reason } : {}),
+  };
+}
+
+/**
+ * What the current operation's mailboxes and pages were: the mail provider, or `mixed` when it used
+ * mailboxes of more than one, and for a list or search whether its results ran out and why they
+ * stopped early. Each value comes from a fixed list.
+ */
+export function operationFactProperties(): {
+  provider?: Provider | 'mixed';
+  exhausted?: boolean;
+  incomplete_reason?: IncompleteReason;
+} {
+  const current = timing.getStore();
+  if (!current) return {};
+  const providers = [...current.providers].filter((provider) => MAIL_PROVIDERS.includes(provider));
+  return {
+    ...(providers.length ? { provider: providers.length === 1 ? providers[0]! : ('mixed' as const) } : {}),
+    ...(current.search
+      ? {
+          exhausted: current.search.exhausted,
+          ...(current.search.incompleteReason ? { incomplete_reason: current.search.incompleteReason } : {}),
+        }
+      : {}),
+  };
 }
 
 /**

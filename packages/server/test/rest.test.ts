@@ -21,7 +21,7 @@ import { openDb, restIdempotency } from '../src/storage/db.js';
 import { addMember } from '../src/storage/members.js';
 import { listAdminAuditEvents } from '../src/storage/adminAudit.js';
 import { createTelemetry, type Telemetry } from '../src/telemetry.js';
-import { measureStep } from '../src/operationTiming.js';
+import { measureStep, noteOperationProvider, noteSearchPage } from '../src/operationTiming.js';
 
 const account = {
   id: 'acct_1',
@@ -972,6 +972,56 @@ describe('REST email operations', () => {
     }
   });
 
+  it('records the mailbox type and whether a list reached the end of its results', async () => {
+    const { auth, config, db, service } = fixture();
+    const capture = vi.fn();
+    const app = createRestApi({
+      config,
+      db,
+      service: service as never,
+      telemetry: { capture, shutdown: async () => undefined },
+    });
+    // The mail service notes these as it works. Here the stand-in service does.
+    service.listMessages
+      .mockImplementationOnce(async () => {
+        noteOperationProvider('imap');
+        noteSearchPage({ exhausted: false, incompleteReason: 'time_limit' });
+        return { items: [], exhausted: false, nextPageToken: 'private-page-token' };
+      })
+      .mockImplementationOnce(async () => {
+        noteOperationProvider('imap');
+        throw new EmailError('provider_unavailable', 'private server said no');
+      })
+      .mockImplementationOnce(async () => ({ items: [], exhausted: true }));
+
+    const path = '/api/v1/accounts/acct_1/messages?text=private-words&folder=private-folder';
+    expect((await app.request(path, { headers: auth })).status).toBe(200);
+    expect((await app.request(path, { headers: auth })).status).toBe(503);
+    expect((await app.request(path, { headers: auth })).status).toBe(200);
+
+    const events = capture.mock.calls
+      .filter(([event, properties]) => event === 'operation completed' && properties.operation === 'listMessages')
+      .map(([, properties]) => properties);
+    expect(events).toEqual([
+      expect.objectContaining({
+        outcome: 'success',
+        provider: 'imap',
+        exhausted: false,
+        incomplete_reason: 'time_limit',
+      }),
+      expect.objectContaining({ outcome: 'error', provider: 'imap' }),
+      expect.objectContaining({ outcome: 'success' }),
+    ]);
+    expect(events[1]).not.toHaveProperty('exhausted');
+    // What one request noted doesn't reach the next.
+    for (const property of ['provider', 'exhausted', 'incomplete_reason'])
+      expect(events[2]).not.toHaveProperty(property);
+    const captured = JSON.stringify(capture.mock.calls);
+    for (const privateValue of ['private-words', 'private-folder', 'private-page-token', 'private server said no']) {
+      expect(captured).not.toContain(privateValue);
+    }
+  });
+
   it('records operation telemetry without request data', async () => {
     const { auth, config, db, service } = fixture();
     const capture = vi.fn();
@@ -1160,6 +1210,40 @@ describe('REST permissions', () => {
         )
       ).status,
     ).toBe(201);
+  });
+
+  it('asks folder and label routes for the permissions their tools need', async () => {
+    const { app, db, member, service } = fixture();
+    const { key: readKey } = createApiKey(db, 'reader', member.id, permissionPolicyForProfile('read-only'));
+    const readAuth = { authorization: `Bearer ${readKey}` };
+    const { key: organizeKey } = createApiKey(db, 'organizer', member.id, customPermissionPolicy(['mail.organize']));
+    const organizeAuth = { authorization: `Bearer ${organizeKey}` };
+    const account = '/api/v1/accounts/acct_1';
+    const changes: Array<[string, RequestInit]> = [
+      [`${account}/folders`, jsonRequest('POST', { name: 'Receipts' }, readAuth)],
+      [`${account}/folders/Receipts`, { method: 'DELETE', headers: readAuth }],
+      [`${account}/folders/Receipts`, jsonRequest('PATCH', { name: 'Bills' }, readAuth)],
+      [`${account}/folders/Receipts/move`, jsonRequest('POST', { topLevel: true }, readAuth)],
+      [`${account}/labels`, jsonRequest('POST', { name: 'Receipts' }, readAuth)],
+      [`${account}/labels/Receipts`, { method: 'DELETE', headers: readAuth }],
+    ];
+    for (const [path, init] of changes) {
+      const denied = await app.request(path, init);
+      expect(denied.status, `${init.method} ${path}`).toBe(403);
+      expect((await denied.json()).error).toMatchObject({
+        code: 'permission_denied',
+        data: { missingCapabilities: ['mail.organize'] },
+      });
+    }
+    for (const list of ['folders', 'labels']) {
+      expect((await app.request(`${account}/${list}`, { headers: readAuth })).status).toBe(200);
+      const denied = await app.request(`${account}/${list}`, { headers: organizeAuth });
+      expect(denied.status).toBe(403);
+      expect((await denied.json()).error.data).toEqual({ missingCapabilities: ['mail.read'] });
+    }
+    for (const change of ['createFolder', 'deleteFolder', 'renameFolder', 'moveFolder', 'createLabel', 'deleteLabel']) {
+      expect(service[change as 'createFolder'], change).not.toHaveBeenCalled();
+    }
   });
 
   it('keeps protected folders behind dedicated actions', async () => {

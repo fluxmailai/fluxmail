@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
+import { FOLDER_OPERATIONS, FolderSchema } from '../operations/folders.js';
+import { LABEL_OPERATIONS } from '../operations/labels.js';
+import { operationScopes, type MailOperations } from '../operations/operation.js';
+import { accountId, accountParams, id } from './params.js';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { HttpBindings } from '@hono/node-server';
@@ -55,7 +59,6 @@ import type { ServerUpdateCheck } from '../updateNotifier.js';
 import {
   attachmentTooLarge,
   ClientInputError,
-  folderDestination,
   isAttachmentSizeError,
   MissingCapabilityError,
   publicError,
@@ -84,8 +87,6 @@ export interface RestApiDeps {
   updateCheck?: ServerUpdateCheck;
 }
 
-const id = z.string().trim().min(1);
-const accountId = id.openapi({ example: 'acct_123' });
 const messageId = id.openapi({ example: 'msg_123' });
 const threadId = id.openapi({ example: 'thread_123' });
 const draftId = id.openapi({ example: 'draft_123' });
@@ -103,31 +104,10 @@ const base64Content = z
   .string()
   .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/, 'Expected base64 content')
   .openapi({ format: 'byte' });
-const accountParams = z.object({ accountId }).strict();
 const messageParams = z.object({ accountId, messageId }).strict();
 const threadParams = z.object({ accountId, threadId }).strict();
 const draftParams = z.object({ accountId, draftId }).strict();
 const scheduleParams = z.object({ accountId, scheduleId }).strict();
-const folderParams = z
-  .object({
-    accountId,
-    folderId: id
-      .describe(
-        'Folder ID from the folder list, or the folder name. URL-encode it, since folder IDs can contain a slash.',
-      )
-      .openapi({ example: 'Receipts' }),
-  })
-  .strict();
-const labelParams = z
-  .object({
-    accountId,
-    labelId: id
-      .describe(
-        'Label ID from the label list, or the label name. URL-encode it, since label names can contain a slash.',
-      )
-      .openapi({ example: 'Receipts' }),
-  })
-  .strict();
 const attachmentParams = z.object({ accountId, messageId, attachmentId }).strict();
 
 // z.email() leaves out characters RFC 5322 allows before the @, such as the slash in
@@ -177,31 +157,6 @@ const AttachmentMetaSchema = z
   })
   .strict()
   .openapi('AttachmentMeta');
-const FolderSchema = z
-  .object({
-    id: z.string(),
-    name: z.string(),
-    role: z.enum(['inbox', 'sent', 'drafts', 'trash', 'spam', 'archive', 'starred', 'all']).optional(),
-    roleSource: z.enum(['user', 'extension', 'name']).optional(),
-    unreadCount: z.number().int().nonnegative().optional(),
-  })
-  .strict()
-  .openapi('Folder');
-const LabelSchema = z
-  .object({
-    id: z.string(),
-    name: z.string(),
-    color: z
-      .object({
-        background: z.string().optional(),
-        text: z.string().optional(),
-        preset: z.string().optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict()
-  .openapi('Label');
 const SendAsIdentitySchema = z
   .object({
     email: z.string().email(),
@@ -561,55 +516,6 @@ const modifyActionNames = [
   'addLabels',
   'removeLabels',
 ] as const;
-const CreateLabelRequestSchema = z
-  .object({
-    name: z
-      .string()
-      .min(1)
-      .max(512)
-      .describe('Label or category name. For a nested Gmail label, give the full path, such as Projects/2026.'),
-  })
-  .strict()
-  .openapi('CreateLabelRequest');
-const CreateFolderRequestSchema = z
-  .object({
-    name: z
-      .string()
-      .min(1)
-      .max(512)
-      .describe(
-        'Folder name, or the full path of a subfolder with the separator the account uses in its folder names, such as Projects/2026. Missing parent folders are created too.',
-      ),
-  })
-  .strict()
-  .openapi('CreateFolderRequest');
-const RenameFolderRequestSchema = z
-  .object({
-    name: z
-      .string()
-      .min(1)
-      .max(512)
-      .describe(
-        'New name for the folder itself, without its parent path. For Projects/2025, send 2026 to get Projects/2026.',
-      ),
-  })
-  .strict()
-  .openapi('RenameFolderRequest');
-const MoveFolderRequestSchema = z
-  .object({
-    parent: z
-      .string()
-      .min(1)
-      .max(512)
-      .optional()
-      .describe('ID or name of the folder to move it under. Leave out when topLevel is true.'),
-    topLevel: z
-      .boolean()
-      .optional()
-      .describe('Set to true to move the folder to the top level of the account. Leave out when parent is given.'),
-  })
-  .strict()
-  .openapi('MoveFolderRequest');
 const ModifyRequestSchema = z
   .object({
     messageIds: z
@@ -1649,249 +1555,37 @@ export function createRestApi(deps: RestApiDeps): OpenAPIHono<RestEnv> {
     })),
   );
 
-  const foldersRoute = createRoute({
-    method: 'get',
-    path: '/api/v1/accounts/{accountId}/folders',
-    operationId: 'listFolders',
-    summary: 'List folders',
-    description: 'List folders in an email account.',
-    request: { params: accountParams },
-    ...protectedRoute,
-    responses: {
-      200: { content: { 'application/json': { schema: dataEnvelope(z.array(FolderSchema)) } }, description: 'Folders' },
-      ...errorResponses,
-    },
-  });
-  app.openapi(foldersRoute, (c) => {
-    const { accountId } = c.req.valid('param');
-    return runJson(c, deps, { operation: 'listFolders', capabilities: ['mail.read'] }, async () => ({
-      data: await c.get('restService').listFolders(accountId),
-    }));
-  });
-
-  const createFolderRoute = createRoute({
-    method: 'post',
-    path: '/api/v1/accounts/{accountId}/folders',
-    operationId: 'createFolder',
-    summary: 'Create a folder',
-    description:
-      'Create a folder in an email account, or return the existing folder with that name. In Gmail, the folder is a label. System folder names, including Inbox, Sent and Trash, are rejected.',
-    request: {
-      params: accountParams,
-      body: { required: true, content: { 'application/json': { schema: CreateFolderRequestSchema } } },
-    },
-    ...protectedRoute,
-    responses: {
-      200: {
-        content: { 'application/json': { schema: dataEnvelope(FolderSchema) } },
-        description: 'The new folder, or the existing folder with that name',
+  /** Serves an operation as a REST route, with the permission the shared tool contract gives it. */
+  const registerOperation = (operation: MailOperations[number]) => {
+    const { rest } = operation;
+    const capabilities = operationScopes(operation);
+    const route = createRoute({
+      method: rest.method,
+      path: rest.path,
+      operationId: rest.operationId,
+      summary: rest.summary,
+      description: rest.description,
+      request: {
+        params: rest.params,
+        ...(rest.body ? { body: { required: true, content: { 'application/json': { schema: rest.body } } } } : {}),
       },
-      ...errorResponses,
-    },
-  });
-  app.openapi(createFolderRoute, (c) => {
-    const { accountId } = c.req.valid('param');
-    const { name } = c.req.valid('json');
-    return runJson(c, deps, { operation: 'createFolder', capabilities: ['mail.organize'] }, async () => ({
-      data: await c.get('restService').createFolder(accountId, name),
-    }));
-  });
-
-  const deleteFolderRoute = createRoute({
-    method: 'delete',
-    path: '/api/v1/accounts/{accountId}/folders/{folderId}',
-    operationId: 'deleteFolder',
-    summary: 'Delete an empty folder',
-    description:
-      "Delete a folder that has no messages and no subfolders. Move or trash its mail, and delete its subfolders, first. In Gmail, where the folder is a label, remove the label from its messages. System folders such as Inbox, Sent and Trash can't be deleted, and neither can a folder the account settings use as one.",
-    request: { params: folderParams },
-    ...protectedRoute,
-    responses: {
-      200: {
-        content: {
-          'application/json': {
-            schema: dataEnvelope(
-              z.object({ deleted: z.object({ id: z.string(), name: z.string() }).strict() }).strict(),
-            ),
-          },
+      ...protectedRoute,
+      responses: {
+        200: {
+          content: { 'application/json': { schema: dataEnvelope(rest.response.schema) } },
+          description: rest.response.description,
         },
-        description: 'The deleted folder',
+        ...errorResponses,
       },
-      ...errorResponses,
-    },
-  });
-  app.openapi(deleteFolderRoute, (c) => {
-    const { accountId, folderId } = c.req.valid('param');
-    return runJson(c, deps, { operation: 'deleteFolder', capabilities: ['mail.organize'] }, async () => {
-      const deleted = await c.get('restService').deleteFolder(accountId, folderId);
-      return { data: { deleted: { id: deleted.id, name: deleted.name } } };
     });
-  });
-
-  const renameFolderRoute = createRoute({
-    method: 'patch',
-    path: '/api/v1/accounts/{accountId}/folders/{folderId}',
-    operationId: 'renameFolder',
-    summary: 'Rename a folder',
-    description:
-      "Rename a folder. Give the new name on its own, without the parent path: the folder stays under the same parent and keeps its messages and subfolders. The new name must not be one another folder has. In Gmail, where the folder is a label, the labels nested under it are renamed to match. System folders such as Inbox, Sent and Trash can't be renamed, and neither can a folder the account settings use as one. In an IMAP mailbox, the folder and its subfolders get new IDs. Message IDs normally stay the same. If one stops working, list the folder again.",
-    request: {
-      params: folderParams,
-      body: { required: true, content: { 'application/json': { schema: RenameFolderRequestSchema } } },
-    },
-    ...protectedRoute,
-    responses: {
-      200: {
-        content: {
-          'application/json': {
-            schema: dataEnvelope(
-              z
-                .object({
-                  folder: z.object({ id: z.string(), name: z.string() }).strict(),
-                  previous: z.object({ id: z.string(), name: z.string() }).strict(),
-                })
-                .strict(),
-            ),
-          },
-        },
-        description: 'The folder as it is listed now, and as it was listed before',
-      },
-      ...errorResponses,
-    },
-  });
-  app.openapi(renameFolderRoute, (c) => {
-    const { accountId, folderId } = c.req.valid('param');
-    const { name } = c.req.valid('json');
-    return runJson(c, deps, { operation: 'renameFolder', capabilities: ['mail.organize'] }, async () => {
-      const { folder, previous } = await c.get('restService').renameFolder(accountId, folderId, name);
-      return {
-        data: { folder: { id: folder.id, name: folder.name }, previous: { id: previous.id, name: previous.name } },
-      };
+    app.openapi(route, (c) => {
+      const request = { params: c.req.valid('param'), body: rest.body ? c.req.valid('json' as never) : undefined };
+      return runJson(c, deps, { operation: rest.operationId, capabilities }, async () => ({
+        data: await operation.run(c.get('restService'), rest.input(request)),
+      }));
     });
-  });
-
-  const moveFolderRoute = createRoute({
-    method: 'post',
-    path: '/api/v1/accounts/{accountId}/folders/{folderId}/move',
-    operationId: 'moveFolder',
-    summary: 'Move a folder',
-    description:
-      "Move a folder under another folder, or to the top level of the account. The folder keeps its own name, its messages and its subfolders. Send either `parent` or `topLevel: true`, not both. The destination can't be the folder itself, one of its subfolders, or the trash, and it can't already hold a folder with the same name. In Gmail, where the folder is a label, the labels nested under it move with it. System folders such as Inbox, Sent and Trash can't be moved, and neither can a folder the account settings use as one. Use the folder ID in the response afterwards: in an IMAP mailbox the folder and its subfolders always get new IDs. Message IDs normally stay the same. If one stops working, list the folder again.",
-    request: {
-      params: folderParams,
-      body: { required: true, content: { 'application/json': { schema: MoveFolderRequestSchema } } },
-    },
-    ...protectedRoute,
-    responses: {
-      200: {
-        content: {
-          'application/json': {
-            schema: dataEnvelope(
-              z
-                .object({
-                  folder: z.object({ id: z.string(), name: z.string() }).strict(),
-                  previous: z.object({ id: z.string(), name: z.string() }).strict(),
-                })
-                .strict(),
-            ),
-          },
-        },
-        description: 'The folder as it is listed now, and as it was listed before',
-      },
-      ...errorResponses,
-    },
-  });
-  app.openapi(moveFolderRoute, (c) => {
-    const { accountId, folderId } = c.req.valid('param');
-    const { parent, topLevel } = c.req.valid('json');
-    return runJson(c, deps, { operation: 'moveFolder', capabilities: ['mail.organize'] }, async () => {
-      const { folder, previous } = await c
-        .get('restService')
-        .moveFolder(accountId, folderId, folderDestination(parent, topLevel));
-      return {
-        data: { folder: { id: folder.id, name: folder.name }, previous: { id: previous.id, name: previous.name } },
-      };
-    });
-  });
-
-  const labelsRoute = createRoute({
-    method: 'get',
-    path: '/api/v1/accounts/{accountId}/labels',
-    operationId: 'listLabels',
-    summary: 'List labels',
-    description: 'List Gmail user labels or Outlook categories in an email account.',
-    request: { params: accountParams },
-    ...protectedRoute,
-    responses: {
-      200: { content: { 'application/json': { schema: dataEnvelope(z.array(LabelSchema)) } }, description: 'Labels' },
-      ...errorResponses,
-    },
-  });
-  app.openapi(labelsRoute, (c) => {
-    const { accountId } = c.req.valid('param');
-    return runJson(c, deps, { operation: 'listLabels', capabilities: ['mail.read'] }, async () => ({
-      data: await c.get('restService').listLabels(accountId),
-    }));
-  });
-
-  const createLabelRoute = createRoute({
-    method: 'post',
-    path: '/api/v1/accounts/{accountId}/labels',
-    operationId: 'createLabel',
-    summary: 'Create a label',
-    description:
-      "Create a Gmail label or an Outlook category, or return the existing one with that name. In Gmail, a name such as Projects/2026 creates a nested label and any missing parent labels, and the label also works as a folder. Gmail refuses names it uses for system labels and folders, such as Inbox, Archive and Starred. A new Outlook category has no color. IMAP accounts don't have labels.",
-    request: {
-      params: accountParams,
-      body: { required: true, content: { 'application/json': { schema: CreateLabelRequestSchema } } },
-    },
-    ...protectedRoute,
-    responses: {
-      200: {
-        content: { 'application/json': { schema: dataEnvelope(LabelSchema) } },
-        description: 'The new label, or the existing label with that name',
-      },
-      ...errorResponses,
-    },
-  });
-  app.openapi(createLabelRoute, (c) => {
-    const { accountId } = c.req.valid('param');
-    const { name } = c.req.valid('json');
-    return runJson(c, deps, { operation: 'createLabel', capabilities: ['mail.organize'] }, async () => ({
-      data: await c.get('restService').createLabel(accountId, name),
-    }));
-  });
-
-  const deleteLabelRoute = createRoute({
-    method: 'delete',
-    path: '/api/v1/accounts/{accountId}/labels/{labelId}',
-    operationId: 'deleteLabel',
-    summary: 'Delete a label',
-    description:
-      "Delete a Gmail label or an Outlook category. In Gmail, the label is removed from its messages, which stay in the account, and a label with nested labels can't be deleted until they are. Gmail system labels such as Inbox and Starred can't be deleted. In Outlook, the category leaves the account's category list, but messages that have it keep its name.",
-    request: { params: labelParams },
-    ...protectedRoute,
-    responses: {
-      200: {
-        content: {
-          'application/json': {
-            schema: dataEnvelope(
-              z.object({ deleted: z.object({ id: z.string(), name: z.string() }).strict() }).strict(),
-            ),
-          },
-        },
-        description: 'The deleted label',
-      },
-      ...errorResponses,
-    },
-  });
-  app.openapi(deleteLabelRoute, (c) => {
-    const { accountId, labelId } = c.req.valid('param');
-    return runJson(c, deps, { operation: 'deleteLabel', capabilities: ['mail.organize'] }, async () => {
-      const deleted = await c.get('restService').deleteLabel(accountId, labelId);
-      return { data: { deleted: { id: deleted.id, name: deleted.name } } };
-    });
-  });
+  };
+  for (const operation of [...FOLDER_OPERATIONS, ...LABEL_OPERATIONS]) registerOperation(operation);
 
   const listSendAsRoute = createRoute({
     method: 'get',

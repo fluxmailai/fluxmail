@@ -16,7 +16,8 @@ import {
 } from '@fluxmail/core';
 import { INVALID_ARGUMENT_REASONS, invalidArgumentProperties, type ArgumentIssue } from '@fluxmail/core/mcp';
 import { VERSION } from './version.js';
-import { operationTimingProperties } from './operationTiming.js';
+import { operationFactProperties, operationTimingProperties } from './operationTiming.js';
+import { admitFailedOperation, repeatKey } from './telemetryRepeats.js';
 
 // PostHog project tokens are public ingestion identifiers. This is the same
 // project and first-party proxy used by fluxmail.ai.
@@ -158,6 +159,33 @@ export function invalidArgumentTelemetryProperties(error: unknown): TelemetryPro
   }
 }
 
+/** Why Fluxmail refused a request before or apart from checking its arguments against a schema. */
+export const INVALID_REQUEST_REASONS = [
+  'page_token',
+  'account_required',
+  'no_accounts',
+  'account_disabled',
+  'search_context_without_text',
+  'batch_accounts',
+] as const;
+export type InvalidRequestReason = (typeof INVALID_REQUEST_REASONS)[number];
+
+// Kept beside the error, not on it, so the reason never reaches a response or a log.
+const invalidRequestReasons = new WeakMap<object, InvalidRequestReason>();
+
+/** Name the fixed reason an `invalid_request` error was raised, for its operation event. */
+export function tagInvalidRequest<E extends object>(error: E, reason: InvalidRequestReason): E {
+  invalidRequestReasons.set(error, reason);
+  return error;
+}
+
+/** The reason an `invalid_request` error was tagged with, if any. Never its message. */
+export function invalidRequestReasonProperties(error: unknown): TelemetryProperties {
+  if (!error || typeof error !== 'object') return {};
+  const reason = allowed(INVALID_REQUEST_REASONS, invalidRequestReasons.get(error));
+  return reason ? { invalid_request_reason: reason } : {};
+}
+
 /** Reasons a new mailbox's server check fails that point to the settings someone entered. */
 const SERVER_SETTINGS_REASONS = new Set(['connection_refused', 'tls_mismatch', 'tls_untrusted']);
 /** Network codes that point to the host someone entered: no such host, or a certificate issued for another name. */
@@ -196,10 +224,13 @@ export function captureOperation(telemetry: Telemetry | undefined, operation: Op
           ...failureProperties(operation.error),
           ...searchDiagnosticProperties(operation.error),
           ...invalidArgumentTelemetryProperties(operation.error),
+          ...(operation.errorCode === 'invalid_request' ? invalidRequestReasonProperties(operation.error) : {}),
         }
       : {};
   try {
     telemetry?.capture(OPERATION_TELEMETRY_EVENT, {
+      // Inside an MCP or REST operation, which mail provider it used and how its list or search ended.
+      ...operationFactProperties(),
       ...properties,
       // Inside an MCP or REST operation, where its time went.
       ...operationTimingProperties(),
@@ -491,12 +522,22 @@ export function createTelemetry(options: {
           platform: process.platform,
           arch: process.arch,
         };
+        // A failure that keeps repeating, such as a script retrying a command, is counted instead of sent.
+        const repeats =
+          event === OPERATION_TELEMETRY_EVENT && properties.outcome === 'error'
+            ? admitFailedOperation(
+                options.dataDir,
+                repeatKey(properties.product_surface, properties.operation, properties.error_code),
+              )
+            : undefined;
+        if (repeats && !repeats.send) return;
         telemetry.client.capture({
           distinctId: telemetry.distinctId,
           event,
           disableGeoip: true,
           properties: {
             ...Object.fromEntries(Object.entries(properties).filter((entry) => entry[1] !== undefined)),
+            ...(repeats?.suppressed ? { repeats_suppressed: repeats.suppressed } : {}),
             ...commonProperties,
           },
         });
