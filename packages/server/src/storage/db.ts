@@ -134,6 +134,7 @@ export const imapMessages = sqliteTable(
     references: text('reference_ids'),
     threadId: text('thread_id').notNull(),
     draftId: text('draft_id'),
+    /** Always null. Earlier versions stored the message's subject here, and nothing read it. */
     subject: text('subject'),
     date: text('date'),
     updatedAt: integer('updated_at').notNull(),
@@ -749,6 +750,11 @@ function backupForMigration(
   return destination;
 }
 
+/** Clear the IMAP message subjects an earlier version stored, including after an older binary opened the store. */
+function clearImapSubjects(sqlite: Database.Database): void {
+  sqlite.exec('UPDATE imap_messages SET subject = NULL WHERE subject IS NOT NULL');
+}
+
 function syncLegacyCredentialRows(sqlite: Database.Database): void {
   // Keep the generic credential row in sync if an older binary updated the
   // legacy Gmail token table before this version reopened the database.
@@ -1115,6 +1121,7 @@ function openCompatibleDb(dbPath: string, dataDir: string, options: { backupBefo
         throw new Error(`Fluxmail has no migration from store format ${storeFormat} to ${CURRENT_STORE_FORMAT}`);
       }
       syncLegacyCredentialRows(sqlite);
+      clearImapSubjects(sqlite);
     });
     migrate.immediate();
     sqlite.pragma('journal_mode = WAL');

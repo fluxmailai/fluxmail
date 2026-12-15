@@ -1396,6 +1396,20 @@ describe('ImapProvider connection and pagination state', () => {
     };
   }
 
+  it('stores where a listed message is without its subject', async () => {
+    const store = new MemoryStore();
+    const { provider } = paginationProvider([2, 1], undefined, store);
+
+    const page = await provider.listMessages({ folder: 'INBOX' });
+
+    expect(page.items.map((message) => message.subject)).toEqual(['INBOX-2', 'INBOX-1']);
+    expect(store.rows.size).toBe(2);
+    for (const row of store.rows.values()) {
+      expect(row).not.toHaveProperty('subject');
+      expect(row.messageId).toMatch(/^<INBOX-\d@example\.com>$/);
+    }
+  });
+
   describe('folder listing reuse', () => {
     it('lists folders once for searches within a minute on the same connection', async () => {
       const { provider, list } = paginationProvider([2, 1]);

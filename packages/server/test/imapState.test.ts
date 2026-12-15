@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { accounts, openDb, type FluxmailDb } from '../src/storage/db.js';
+import { accounts, imapMessages, openDb, type FluxmailDb } from '../src/storage/db.js';
 import { SqliteImapStateStore } from '../src/storage/imapState.js';
 
 describe('SqliteImapStateStore', () => {
@@ -12,6 +15,63 @@ describe('SqliteImapStateStore', () => {
       .values({ id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', createdAt: 1 })
       .run();
     store = new SqliteImapStateStore(db, 'acct_1');
+  });
+
+  it('stores and returns a location without the message subject', async () => {
+    const location = {
+      id: 'im_subject',
+      accountId: 'acct_1',
+      mailboxPath: 'INBOX',
+      uidValidity: '10',
+      uid: 3,
+      messageId: '<subject@example.com>',
+      threadId: 'ith_subject',
+    };
+    db.insert(imapMessages)
+      .values({ ...location, subject: 'Quarterly salaries', updatedAt: 1 })
+      .run();
+
+    expect(await store.findById('im_subject')).not.toHaveProperty('subject');
+    await store.save(location);
+    expect(db.select().from(imapMessages).all()[0]?.subject).toBeNull();
+  });
+
+  it('clears subjects an earlier version stored when the store opens', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'fluxmail-imap-'));
+    try {
+      const file = path.join(directory, 'fluxmail.db');
+      const first = openDb(file);
+      first
+        .insert(accounts)
+        .values({ id: 'acct_1', provider: 'imap', email: 'me@example.com', status: 'active', createdAt: 1 })
+        .run();
+      first
+        .insert(imapMessages)
+        .values({
+          id: 'im_old',
+          accountId: 'acct_1',
+          mailboxPath: 'INBOX',
+          uidValidity: '10',
+          uid: 4,
+          threadId: 'ith_old',
+          subject: 'Quarterly salaries',
+          updatedAt: 1,
+        })
+        .run();
+      first.$client.close();
+
+      const reopened = openDb(file);
+      expect(
+        reopened
+          .select()
+          .from(imapMessages)
+          .all()
+          .map((row) => row.subject),
+      ).toEqual([null]);
+      reopened.$client.close();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('keeps stable IDs while a message moves', async () => {

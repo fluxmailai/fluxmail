@@ -2041,7 +2041,6 @@ export class ImapProvider implements EmailProvider {
       ...(parsed.references.length ? { references: parsed.references } : {}),
       threadId: options.threadId ?? threadId(parsed, fallback),
       ...(resolvedDraftId ? { draftId: resolvedDraftId } : {}),
-      subject: envelope.subject ?? '',
       date: isoDate(envelope.date ?? fetched.internalDate),
     };
     if (options.pendingSaves) options.pendingSaves.push(location);
@@ -3119,7 +3118,6 @@ export class ImapProvider implements EmailProvider {
         draftId,
       ),
       draftId,
-      subject: parsed.subject ?? '',
       date: parsed.date ?? new Date().toISOString(),
     };
     await this.options.store.save(location);
@@ -3274,7 +3272,6 @@ export class ImapProvider implements EmailProvider {
       ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo } : {}),
       ...(headers.references.length ? { references: headers.references } : {}),
       threadId: threadId(headers, parsed.messageId ?? String(appended.uid)),
-      subject: parsed.subject ?? '',
       date: parsed.date ?? new Date().toISOString(),
     };
     await this.options.store.save(location);
