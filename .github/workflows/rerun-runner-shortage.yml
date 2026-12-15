@@ -1,0 +1,88 @@
+name: Re-run after runner shortage
+
+# GitHub cancels a job that waits about 15 minutes without getting a hosted runner, and the run then
+# fails. This starts those jobs again, at most twice for each run. It leaves a run alone when any job
+# started and failed, and when a newer run has replaced it on the same pull request.
+on:
+  workflow_run:
+    workflows:
+      - MCP bundle
+    types:
+      - completed
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run jobs that got no runner
+    # A run that someone cancelled, or that a newer push replaced, ends as cancelled and is skipped here.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run jobs that got no runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          set -euo pipefail
+
+          # Someone may have re-run the run by hand already, and a run in progress can't be re-run.
+          state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '"\(.run_attempt) \(.status)"')
+          if [ "$state" != "$RUN_ATTEMPT completed" ]; then
+            echo "Run $RUN_ID has been re-run since attempt $RUN_ATTEMPT."
+            exit 0
+          fi
+
+          # A pull request's runs share a concurrency group that cancels the run in progress, so
+          # re-running an older run would cancel the run for the newest commit.
+          if [ "$RUN_EVENT" = pull_request ]; then
+            newest=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_ID/runs" \
+              -f event=pull_request -f branch="$HEAD_BRANCH" -f per_page=100 \
+              --jq '[.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPOSITORY)][0].id')
+            if [ "$newest" != "$RUN_ID" ]; then
+              echo "Not re-running run $RUN_ID, because run $newest is newer for the same pull request."
+              exit 0
+            fi
+          fi
+
+          # One line for each job that didn't pass: whether it was cancelled before a runner took it,
+          # then its name.
+          unsuccessful=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[]
+              | select(.conclusion != "success" and .conclusion != "skipped")
+              | [(.conclusion == "cancelled" and (.runner_id // 0) == 0 and ((.steps // []) | length) == 0), .name]
+              | @tsv')
+
+          if [ -z "$unsuccessful" ]; then
+            echo "Attempt $RUN_ATTEMPT of run $RUN_ID has no failed jobs."
+            exit 0
+          fi
+
+          # A pull request can name its own jobs, so the runner must not read a name as a command.
+          print_names() {
+            local token
+            token=$(openssl rand -hex 16)
+            echo "::stop-commands::$token"
+            cut -f2
+            echo "::$token::"
+          }
+
+          if grep -qv '^true' <<< "$unsuccessful"; then
+            echo "Not re-running run $RUN_ID, because these jobs started and did not pass:"
+            grep -v '^true' <<< "$unsuccessful" | print_names
+            exit 0
+          fi
+
+          echo "Re-running the jobs in run $RUN_ID that got no runner:"
+          print_names <<< "$unsuccessful"
+          gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY" --failed
