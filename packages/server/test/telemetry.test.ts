@@ -21,6 +21,8 @@ import {
 } from '../src/telemetry.js';
 import { connectionFailureKind } from '../src/accounts/telemetry.js';
 
+type TelemetryRecord = Record<string, unknown>;
+
 describe('telemetry', () => {
   it.each([
     ['request_timeout', 0, false, 'client_timeout'],
@@ -76,6 +78,70 @@ describe('telemetry', () => {
       expect(JSON.stringify(capture.mock.calls)).not.toMatch(/private@example|password=|secret|Private message/);
     },
   );
+  it('counts a failure that keeps repeating instead of sending every event', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+    const capture = vi.fn();
+    const now = vi.spyOn(Date, 'now');
+    const failedSend = {
+      productSurface: 'cli' as const,
+      operation: 'emails send',
+      outcome: 'error' as const,
+      errorCode: 'uncertain',
+      durationMs: 30,
+      error: new Error('private@example.com password=secret'),
+    };
+    try {
+      now.mockReturnValue(1_800_000_000_000);
+      // Each retry of a command is a new process with its own telemetry client and the same data directory.
+      for (let index = 0; index < 40; index++) {
+        const telemetry = createTelemetry({ dataDir, env: {}, client: { capture, shutdown: async () => undefined } });
+        captureOperation(telemetry, failedSend);
+        captureOperation(telemetry, { ...failedSend, outcome: 'success', errorCode: undefined, error: undefined });
+        await telemetry.shutdown();
+      }
+      const events = () => capture.mock.calls.map(([call]) => call as { event: string; properties: TelemetryRecord });
+      const failures = () => events().filter((call) => call.properties.outcome === 'error');
+      expect(failures()).toHaveLength(10);
+      expect(events().filter((call) => call.event === '$exception')).toHaveLength(10);
+      // Successes are never held back.
+      expect(events().filter((call) => call.properties.outcome === 'success')).toHaveLength(40);
+      expect(failures().some((call) => 'repeats_suppressed' in call.properties)).toBe(false);
+
+      now.mockReturnValue(1_800_000_000_000 + 61 * 60_000);
+      const later = createTelemetry({ dataDir, env: {}, client: { capture, shutdown: async () => undefined } });
+      captureOperation(later, failedSend);
+      await later.shutdown();
+      expect(failures()).toHaveLength(11);
+      expect(failures()[10]!.properties).toMatchObject({
+        operation: 'emails send',
+        error_code: 'uncertain',
+        repeats_suppressed: 30,
+      });
+      expect(readFileSync(path.join(dataDir, 'telemetry.repeats.json'), 'utf8')).not.toMatch(/private@|secret/);
+      expect(JSON.stringify(capture.mock.calls)).not.toMatch(/private@example|password=|secret/);
+    } finally {
+      now.mockRestore();
+    }
+  });
+  it('does not count failures while telemetry is off', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+    const capture = vi.fn();
+    const telemetry = createTelemetry({
+      dataDir,
+      env: { FLUXMAIL_TELEMETRY: 'off' },
+      client: { capture, shutdown: async () => undefined },
+    });
+    captureOperation(telemetry, {
+      productSurface: 'cli',
+      operation: 'emails send',
+      outcome: 'error',
+      errorCode: 'uncertain',
+      durationMs: 5,
+    });
+    await telemetry.shutdown();
+    expect(capture).not.toHaveBeenCalled();
+    expect(existsSync(path.join(dataDir, 'telemetry.repeats.json'))).toBe(false);
+  });
   it('keeps a replayed uncertain delivery out of error tracking but still counts it', async () => {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
     const capture = vi.fn();

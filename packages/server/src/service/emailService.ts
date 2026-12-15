@@ -89,6 +89,8 @@ import {
 } from './publicErrors.js';
 import { rejectForFolders, rejectTrashedSource } from './modifyRejections.js';
 import { logFailure, type Logger } from '../logging.js';
+import { noteOperationProvider, noteSearchPage } from '../operationTiming.js';
+import { tagInvalidRequest } from '../telemetry.js';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from '../config.js';
 import { listConfiguredSendAs, replaceConfiguredSendAs, type ConfiguredSendAsInput } from '../storage/sendAs.js';
 
@@ -382,7 +384,11 @@ export class EmailService {
   ) {
     this.cursorSecret = cursorSecret ?? randomBytes(32);
     this.cursorCodec = new SearchCursorCodec(this.cursorSecret, {
-      invalidCursor: () => new ClientInputError('invalid_request', 'Invalid or expired search page token.'),
+      invalidCursor: () =>
+        tagInvalidRequest(
+          new ClientInputError('invalid_request', 'Invalid or expired search page token.'),
+          'page_token',
+        ),
     });
   }
 
@@ -440,14 +446,20 @@ export class EmailService {
     if (this.isInternal()) return this.registry.resolveAccountId();
     const accessible = this.accessibleAccounts();
     if (accessible.length === 0) {
-      throw new ClientInputError('invalid_request', 'No email accounts are available for this member.');
+      throw tagInvalidRequest(
+        new ClientInputError('invalid_request', 'No email accounts are available for this member.'),
+        'no_accounts',
+      );
     }
     if (accessible.length > 1) {
-      throw new ClientInputError(
-        'invalid_request',
-        `Multiple accounts are available; specify accountId. Available: ${accessible
-          .map((a) => `${a.id} (${a.email})`)
-          .join(', ')}`,
+      throw tagInvalidRequest(
+        new ClientInputError(
+          'invalid_request',
+          `Multiple accounts are available; specify accountId. Available: ${accessible
+            .map((a) => `${a.id} (${a.email})`)
+            .join(', ')}`,
+        ),
+        'account_required',
       );
     }
     return accessible[0]!.id;
@@ -466,8 +478,12 @@ export class EmailService {
     const resolvedId = this.resolveScopedAccountId(accountId);
     const account = this.registry.getAccount(resolvedId);
     if (account.status === 'disabled') {
-      throw new ClientInputError('invalid_request', `Account ${resolvedId} is disabled`);
+      throw tagInvalidRequest(
+        new ClientInputError('invalid_request', `Account ${resolvedId} is disabled`),
+        'account_disabled',
+      );
     }
+    noteOperationProvider(account.provider);
     try {
       const result = await fn(this.registry.getProvider(resolvedId), resolvedId, account);
       if (account.status === 'auth_error') this.registry.markStatus(resolvedId, 'active');
@@ -709,7 +725,10 @@ export class EmailService {
     }
     const query = normalized.query;
     if (page.includeSearchContext && !query.text) {
-      throw new ClientInputError('invalid_request', 'includeSearchContext requires a portable text query.');
+      throw tagInvalidRequest(
+        new ClientInputError('invalid_request', 'includeSearchContext requires a portable text query.'),
+        'search_context_without_text',
+      );
     }
     const pageSize = Math.min(Math.max(page.pageSize ?? 25, 1), 100);
     const ownsController = page.signal === undefined;
@@ -740,17 +759,36 @@ export class EmailService {
               ...(page.includeSearchContext !== undefined ? { includeSearchContext: page.includeSearchContext } : {}),
             })
           : undefined;
-        const result = await provider.listMessages(query, {
-          pageSize,
-          ...(providerToken ? { pageToken: providerToken } : {}),
-          ...(page.includeSnippet !== undefined ? { includeSnippet: page.includeSnippet } : {}),
-          ...(page.includeSearchContext !== undefined ? { includeSearchContext: page.includeSearchContext } : {}),
-          signal,
-          softDeadlineAt,
+        const result = await provider
+          .listMessages(query, {
+            pageSize,
+            ...(providerToken ? { pageToken: providerToken } : {}),
+            ...(page.includeSnippet !== undefined ? { includeSnippet: page.includeSnippet } : {}),
+            ...(page.includeSearchContext !== undefined ? { includeSearchContext: page.includeSearchContext } : {}),
+            signal,
+            softDeadlineAt,
+          })
+          .catch((error: unknown) => {
+            // A provider that refuses a continued page without a query diagnostic or a failure of its
+            // own, such as an IMAP folder that changed since the page was issued, refused its token.
+            if (
+              providerToken &&
+              isEmailError(error) &&
+              error.code === 'invalid_request' &&
+              !error.failure &&
+              !Array.isArray(error.data?.diagnostics)
+            )
+              tagInvalidRequest(error, 'page_token');
+            throw error;
+          });
+        const exhausted = result.exhausted ?? (!result.nextPageToken && !result.incomplete);
+        noteSearchPage({
+          exhausted,
+          ...(result.incompleteReason ? { incompleteReason: result.incompleteReason } : {}),
         });
         return {
           ...result,
-          exhausted: result.exhausted ?? (!result.nextPageToken && !result.incomplete),
+          exhausted,
           ...(result.nextPageToken
             ? {
                 nextPageToken: this.cursorCodec.encode({
@@ -785,12 +823,18 @@ export class EmailService {
 
   async searchMessagesBatch(input: BatchSearchInput): Promise<BatchSearchResult> {
     if (input.accounts.length < 1 || input.accounts.length > 20) {
-      throw new ClientInputError('invalid_request', 'Batch search requires between 1 and 20 accounts.');
+      throw tagInvalidRequest(
+        new ClientInputError('invalid_request', 'Batch search requires between 1 and 20 accounts.'),
+        'batch_accounts',
+      );
     }
     const seen = new Set<string>();
     for (const account of input.accounts) {
       if (seen.has(account.accountId))
-        throw new ClientInputError('invalid_request', 'Batch account IDs must be distinct.');
+        throw tagInvalidRequest(
+          new ClientInputError('invalid_request', 'Batch account IDs must be distinct.'),
+          'batch_accounts',
+        );
       seen.add(account.accountId);
     }
     const normalized = normalizeEmailQuery(input.query);
@@ -801,7 +845,10 @@ export class EmailService {
     }
     const pageSize = Math.min(Math.max(input.pageSize ?? 25, 1), 100);
     if (input.includeSearchContext && !normalized.query.text) {
-      throw new ClientInputError('invalid_request', 'includeSearchContext requires a portable text query.');
+      throw tagInvalidRequest(
+        new ClientInputError('invalid_request', 'includeSearchContext requires a portable text query.'),
+        'search_context_without_text',
+      );
     }
     const controller = new AbortController();
     const startedAt = Date.now();
@@ -841,7 +888,10 @@ export class EmailService {
     } finally {
       clearTimeout(timeout);
     }
-    return { groups, exhausted: groups.every((group) => group.page?.exhausted === true) };
+    const exhausted = groups.every((group) => group.page?.exhausted === true);
+    // A group that failed returned no page, so the batch as a whole did not run out of results.
+    noteSearchPage({ exhausted });
+    return { groups, exhausted };
   }
 
   getMessage(accountId: string | undefined, id: string, options?: GetMessageOpts): Promise<Message> {
