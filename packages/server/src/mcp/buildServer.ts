@@ -109,13 +109,16 @@ import {
   attachmentTooLarge,
   cardRefusal,
   ClientInputError,
-  folderDestination,
   isAttachmentSizeError,
   MissingCapabilityError,
   publicError,
 } from '../service/publicErrors.js';
 import { sendAtSchema } from '../sendAt.js';
 import { outputSchemas } from './outputSchemas.js';
+import { accountIdParam, idParam } from './params.js';
+import { FOLDER_OPERATIONS } from '../operations/folders.js';
+import { LABEL_OPERATIONS } from '../operations/labels.js';
+import { sharedToolScopes, type MailOperations } from '../operations/operation.js';
 import { mcpClientProperties, trackMcpInitialization, type McpClientProperties } from './clientTelemetry.js';
 import { explainMissingTools } from './missingTools.js';
 import {
@@ -129,7 +132,6 @@ import {
 import { PRODUCT_TOOL_SCOPES } from './productTools.js';
 
 // Input limits published in the shared tool contract, so agents see them in tools/list.
-const MAX_ID_CHARS = 512;
 const MAX_SEARCH_CHARS = 2048;
 // Thread page tokens encode the thread ID, so they can be longer than an ID.
 const MAX_RECIPIENTS = 100;
@@ -315,7 +317,6 @@ function nullableOptionalInputs<Shape extends z.ZodRawShape>(shape: Shape): Null
   ) as NullableOptionalInputs<Shape>;
 }
 
-const idParam = z.string().min(1).max(MAX_ID_CHARS);
 const threadPageSizeParam = z
   .number()
   .int()
@@ -323,9 +324,6 @@ const threadPageSizeParam = z
   .max(MAX_THREAD_PAGE_SIZE)
   .optional()
   .describe(`Messages per page, from 1 to ${MAX_THREAD_PAGE_SIZE}. Defaults to ${DEFAULT_THREAD_PAGE_SIZE}.`);
-const accountIdParam = idParam
-  .optional()
-  .describe('Account to operate on. Optional when exactly one account is connected.');
 const attachmentIdParam = idParam.describe('Opaque attachment ID returned by message metadata');
 
 const addressList = z
@@ -811,8 +809,7 @@ const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set([...SHARED_TOOL_NAMES, ...
 function toolScopes(name: string): McpCapability[] {
   const product = PRODUCT_TOOL_SCOPES[name];
   if (product) return [product];
-  const tool = sharedTool(name as SharedToolName);
-  return [...(tool.scope ? [tool.scope] : []), ...(tool.alsoRequires ? [tool.alsoRequires] : [])];
+  return sharedToolScopes(name as SharedToolName);
 }
 
 const SCHEDULE_DELIVERY =
@@ -1153,103 +1150,16 @@ export function buildMcpServer(service: EmailService, options: BuildMcpServerOpt
       }),
     );
 
-  registerSharedTool(
-    'list_folders',
-    { accountId: accountIdParam },
-    gated('list_folders', async (args: { accountId?: string }) => service.listFolders(args.accountId)),
-  );
-
-  registerSharedTool(
-    'create_folder',
-    {
-      accountId: accountIdParam,
-      name: idParam.describe('Folder name, or the full path of a subfolder, such as Receipts or Projects/2026.'),
-    },
-    gated('create_folder', async (args: { accountId?: string; name: string }) =>
-      service.createFolder(args.accountId, args.name),
-    ),
-  );
-
-  registerSharedTool(
-    'delete_folder',
-    {
-      accountId: accountIdParam,
-      folder: idParam.describe('ID of the folder to delete, as list_folders returns it, or the folder name.'),
-    },
-    gated('delete_folder', async (args: { accountId?: string; folder: string }) => {
-      const deleted = await service.deleteFolder(args.accountId, args.folder);
-      return { deleted: { id: deleted.id, name: deleted.name } };
-    }),
-  );
-
-  registerSharedTool(
-    'rename_folder',
-    {
-      accountId: accountIdParam,
-      folder: idParam.describe('ID of the folder to rename, as list_folders returns it, or the folder name.'),
-      name: idParam.describe(
-        'New name for the folder itself, without its parent path. For Projects/2025, give 2026 to get Projects/2026.',
-      ),
-    },
-    gated('rename_folder', async (args: { accountId?: string; folder: string; name: string }) => {
-      const { folder, previous } = await service.renameFolder(args.accountId, args.folder, args.name);
-      return { folder: { id: folder.id, name: folder.name }, previous: { id: previous.id, name: previous.name } };
-    }),
-  );
-
-  registerSharedTool(
-    'move_folder',
-    {
-      accountId: accountIdParam,
-      folder: idParam.describe('ID of the folder to move, as list_folders returns it, or the folder name.'),
-      parent: idParam
-        .optional()
-        .describe('ID or name of the folder to move it under. Leave out when topLevel is true.'),
-      topLevel: z
-        .boolean()
-        .optional()
-        .describe('Set to true to move the folder to the top level of the mailbox. Leave out when parent is given.'),
-    },
-    gated('move_folder', async (args: { accountId?: string; folder: string; parent?: string; topLevel?: boolean }) => {
-      const { folder, previous } = await service.moveFolder(
-        args.accountId,
-        args.folder,
-        folderDestination(args.parent, args.topLevel),
-      );
-      return { folder: { id: folder.id, name: folder.name }, previous: { id: previous.id, name: previous.name } };
-    }),
-  );
-
-  registerSharedTool(
-    'list_labels',
-    { accountId: accountIdParam },
-    gated('list_labels', async (args: { accountId?: string }) => service.listLabels(args.accountId)),
-  );
-
-  registerSharedTool(
-    'create_label',
-    {
-      accountId: accountIdParam,
-      name: idParam.describe(
-        'Label or category name. For a nested Gmail label, give the full path, such as Projects/2026.',
-      ),
-    },
-    gated('create_label', async (args: { accountId?: string; name: string }) =>
-      service.createLabel(args.accountId, args.name),
-    ),
-  );
-
-  registerSharedTool(
-    'delete_label',
-    {
-      accountId: accountIdParam,
-      label: idParam.describe('ID of the label or category to delete, as list_labels returns it, or its name.'),
-    },
-    gated('delete_label', async (args: { accountId?: string; label: string }) => {
-      const deleted = await service.deleteLabel(args.accountId, args.label);
-      return { deleted: { id: deleted.id, name: deleted.name } };
-    }),
-  );
+  /** Offers an operation as a shared tool. `gated` checks the tool's permission and the plan's quota first. */
+  const registerOperation = (operation: MailOperations[number]) => {
+    const { tool, inputSchema, input } = operation.mcp;
+    registerSharedTool(
+      tool,
+      inputSchema,
+      gated(tool, async (args: unknown) => operation.run(service, input ? input(args) : args)),
+    );
+  };
+  for (const operation of [...FOLDER_OPERATIONS, ...LABEL_OPERATIONS]) registerOperation(operation);
 
   registerSharedTool(
     'list_send_as',

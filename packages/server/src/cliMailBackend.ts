@@ -10,6 +10,7 @@ import {
 } from '@fluxmail/core';
 import { memberCanAccessAccount } from './authorization.js';
 import { CloudClient } from './cliCloudClient.js';
+import { operationPath, type MailOperation } from './operations/operation.js';
 import {
   instanceClient,
   instanceResponseError,
@@ -71,15 +72,11 @@ export interface MailBackend {
   status(): Promise<unknown>;
   listAccounts(): Promise<unknown>;
   listSendAs(accountId: string): Promise<unknown>;
-  listFolders(accountId: string): Promise<ApiEnvelope<unknown>>;
-  createFolder(accountId: string, name: string): Promise<ApiEnvelope<unknown>>;
-  deleteFolder(accountId: string, folder: string): Promise<ApiEnvelope<unknown>>;
-  renameFolder(accountId: string, folder: string, name: string): Promise<ApiEnvelope<unknown>>;
-  /** Moves a folder under `parent`, or to the top level when it is null. */
-  moveFolder(accountId: string, folder: string, parent: string | null): Promise<ApiEnvelope<unknown>>;
-  listLabels(accountId: string): Promise<ApiEnvelope<unknown>>;
-  createLabel(accountId: string, name: string): Promise<ApiEnvelope<unknown>>;
-  deleteLabel(accountId: string, label: string): Promise<ApiEnvelope<unknown>>;
+  /** Runs an operation that is defined once for every interface. */
+  run<Input extends { accountId?: string }>(
+    operation: MailOperation<Input>,
+    input: Input,
+  ): Promise<ApiEnvelope<unknown>>;
   listMessages(accountId: string, query: MailQuery, typedQuery?: string): Promise<ApiEnvelope<unknown[]>>;
   searchBatch(request: JsonBody): Promise<ApiEnvelope<BatchSearchGroup[]>>;
   getMessage(accountId: string, messageId: string, includeHeaders: boolean): Promise<ApiEnvelope<unknown>>;
@@ -200,15 +197,6 @@ function chooseAccount<T extends { id: string; email: string }>(accounts: T[], r
   return accounts[0]!.id;
 }
 
-/** The REST path of one folder, named by its ID or name. */
-function folderPath(accountId: string, folder: string): string {
-  // URLs read "." and "..", escaped or not, as path steps, so the request would reach another route.
-  if (/^\.{1,2}$/.test(folder)) {
-    throw new EmailError('invalid_request', `The REST API can't name a folder called "${folder}".`);
-  }
-  return accountPath(accountId, `/folders/${encodeURIComponent(folder)}`);
-}
-
 export class RestMailBackend implements MailBackend {
   constructor(private readonly client: InstanceClient) {}
 
@@ -237,45 +225,15 @@ export class RestMailBackend implements MailBackend {
     return this.client.json(accountPath(accountId, '/send-as'));
   }
 
-  listFolders(accountId: string): Promise<ApiEnvelope<unknown>> {
-    return this.client.jsonEnvelope(accountPath(accountId, '/folders'));
-  }
-
-  createFolder(accountId: string, name: string): Promise<ApiEnvelope<unknown>> {
-    return this.client.jsonEnvelope(accountPath(accountId, '/folders'), jsonRequest({ name }));
-  }
-
-  deleteFolder(accountId: string, folder: string): Promise<ApiEnvelope<unknown>> {
-    return this.client.jsonEnvelope(folderPath(accountId, folder), { method: 'DELETE' });
-  }
-
-  renameFolder(accountId: string, folder: string, name: string): Promise<ApiEnvelope<unknown>> {
-    return this.client.jsonEnvelope(folderPath(accountId, folder), { ...jsonRequest({ name }), method: 'PATCH' });
-  }
-
-  moveFolder(accountId: string, folder: string, parent: string | null): Promise<ApiEnvelope<unknown>> {
-    return this.client.jsonEnvelope(
-      `${folderPath(accountId, folder)}/move`,
-      jsonRequest(parent === null ? { topLevel: true } : { parent }),
-    );
-  }
-
-  listLabels(accountId: string): Promise<ApiEnvelope<unknown>> {
-    return this.client.jsonEnvelope(accountPath(accountId, '/labels'));
-  }
-
-  createLabel(accountId: string, name: string): Promise<ApiEnvelope<unknown>> {
-    return this.client.jsonEnvelope(accountPath(accountId, '/labels'), jsonRequest({ name }));
-  }
-
-  deleteLabel(accountId: string, label: string): Promise<ApiEnvelope<unknown>> {
-    // URLs read "." and "..", escaped or not, as path steps, so the request would reach another route.
-    if (/^\.{1,2}$/.test(label)) {
-      throw new EmailError('invalid_request', `The REST API can't name a label called "${label}".`);
-    }
-    return this.client.jsonEnvelope(accountPath(accountId, `/labels/${encodeURIComponent(label)}`), {
-      method: 'DELETE',
-    });
+  run<Input extends { accountId?: string }>(
+    operation: MailOperation<Input>,
+    input: Input,
+  ): Promise<ApiEnvelope<unknown>> {
+    const { method, path } = operation.rest;
+    const { params, body } = operation.rest.request(input);
+    const pathname = operationPath(path, params);
+    if (method === 'get') return this.client.jsonEnvelope(pathname);
+    return this.client.jsonEnvelope(pathname, { ...(body ? jsonRequest(body) : {}), method: method.toUpperCase() });
   }
 
   listMessages(accountId: string, query: MailQuery, typedQuery?: string): Promise<ApiEnvelope<unknown[]>> {
@@ -550,36 +508,11 @@ export class CloudMailBackend implements MailBackend {
     return { data: await this.client.callTool<T>(tool, args) };
   }
 
-  listFolders(accountId: string): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('list_folders', { accountId });
-  }
-
-  createFolder(accountId: string, name: string): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('create_folder', { accountId, name });
-  }
-
-  deleteFolder(accountId: string, folder: string): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('delete_folder', { accountId, folder });
-  }
-
-  renameFolder(accountId: string, folder: string, name: string): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('rename_folder', { accountId, folder, name });
-  }
-
-  moveFolder(accountId: string, folder: string, parent: string | null): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('move_folder', { accountId, folder, ...(parent === null ? { topLevel: true } : { parent }) });
-  }
-
-  listLabels(accountId: string): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('list_labels', { accountId });
-  }
-
-  createLabel(accountId: string, name: string): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('create_label', { accountId, name });
-  }
-
-  deleteLabel(accountId: string, label: string): Promise<ApiEnvelope<unknown>> {
-    return this.envelope('delete_label', { accountId, label });
+  run<Input extends { accountId?: string }>(
+    operation: MailOperation<Input>,
+    input: Input,
+  ): Promise<ApiEnvelope<unknown>> {
+    return this.envelope(operation.mcp.tool, operation.mcp.arguments?.(input) ?? input);
   }
 
   async listMessages(accountId: string, query: MailQuery, typedQuery?: string): Promise<ApiEnvelope<unknown[]>> {

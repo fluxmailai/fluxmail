@@ -14,6 +14,9 @@ import type { Command } from 'commander';
 import { printOutput, type OutputFormat } from './cliOutput.js';
 import { apiErrorCode, localFailure, wasReplayedResponse, type ApiEnvelope } from './cliInstances.js';
 import { mailBackend, type DeliveryResult, type MailBackend, type MailQuery } from './cliMailBackend.js';
+import { FOLDER_OPERATIONS } from './operations/folders.js';
+import { LABEL_OPERATIONS } from './operations/labels.js';
+import type { MailOperations } from './operations/operation.js';
 import { previewBodyFormat, requestBodyFormat, type TelemetryProperties } from './telemetry.js';
 
 interface MailCommandOptions {
@@ -377,114 +380,32 @@ export function registerMailCommands(program: Command, options: MailCommandOptio
   const printEnvelope = async <T>(request: Promise<ApiEnvelope<T>>): Promise<void> =>
     printOutput(await request, options.selectedFormat());
 
-  const folders = program.command('folders').description('Work with navigable mailbox folders');
-  folders
-    .command('list')
-    .description('List folders in an email account')
-    .action(
-      run(async () => {
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.listFolders(accountId));
-      }),
-    );
-
-  folders
-    .command('create')
-    .argument('<name>', 'Folder name, or a subfolder path written the way folders list shows folder names')
-    .description('Create a folder, and any missing parent folders, in an email account')
-    .action(async (name: string) =>
-      run(async () => {
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.createFolder(accountId, name));
-      })(),
-    );
-
-  folders
-    .command('delete')
-    .argument('<folder>', 'Folder ID from folders list, or the folder name')
-    .description('Delete an empty folder, one with no messages and no subfolders, from an email account')
-    .action(async (folder: string) =>
-      run(async () => {
-        if (!folder.trim()) throw new EmailError('invalid_request', 'The folder name is empty.');
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.deleteFolder(accountId, folder));
-      })(),
-    );
-
-  folders
-    .command('rename')
-    .argument('<folder>', 'Folder ID from folders list, or the folder name')
-    .argument('<name>', 'New name for the folder itself, without its parent path')
-    .description('Rename a folder in an email account, keeping it under the same parent folder')
-    .action(async (folder: string, name: string) =>
-      run(async () => {
-        if (!folder.trim()) throw new EmailError('invalid_request', 'The folder name is empty.');
-        if (!name.trim()) throw new EmailError('invalid_request', 'The new folder name is empty.');
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.renameFolder(accountId, folder, name));
-      })(),
-    );
-
-  folders
-    .command('move')
-    .argument('<folder>', 'Folder ID from folders list, or the folder name')
-    .argument('[parent]', 'ID or name of the folder to move it under')
-    .option('--top-level', 'Move the folder to the top level instead of under another folder')
-    .description('Move a folder under another folder, or to the top level, in an email account')
-    .action(async (folder: string, parent: string | undefined, options: { topLevel?: boolean }) =>
-      run(async () => {
-        if (!folder.trim()) throw new EmailError('invalid_request', 'The folder name is empty.');
-        if (parent !== undefined && !parent.trim()) {
-          throw new EmailError('invalid_request', 'The destination folder name is empty.');
-        }
-        if (parent !== undefined && options.topLevel) {
-          throw new EmailError('invalid_request', 'Give either a parent folder or --top-level, not both.');
-        }
-        if (parent === undefined && !options.topLevel) {
-          throw new EmailError(
-            'invalid_request',
-            'Give the folder to move it under, or --top-level to move it to the top level.',
+  /** Adds each operation to its command group. The command reads its input, then finds the account. */
+  const registerOperations = (group: Command, operations: MailOperations): void => {
+    for (const operation of operations) {
+      const { cli } = operation;
+      const command = group.command(cli.command[1]);
+      for (const [syntax, description] of cli.arguments ?? []) command.argument(syntax, description);
+      for (const [flags, description] of cli.options ?? []) command.option(flags, description);
+      const count = cli.arguments?.length ?? 0;
+      command.description(cli.description).action(async (...received: unknown[]) =>
+        run(async () => {
+          const input = cli.input(
+            received.slice(0, count) as Array<string | undefined>,
+            received[count] as Record<string, unknown>,
           );
-        }
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.moveFolder(accountId, folder, parent ?? null));
-      })(),
-    );
+          const { mail, accountId } = await accountContext();
+          await printEnvelope(mail.run(operation, { accountId, ...input }));
+        })(),
+      );
+    }
+  };
 
-  const labels = program.command('labels').description('Work with Gmail labels and Outlook categories');
-  labels
-    .command('list')
-    .description('List Gmail user labels or Outlook categories')
-    .action(
-      run(async () => {
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.listLabels(accountId));
-      }),
-    );
-
-  labels
-    .command('create')
-    .argument('<name>', 'Label or category name; a nested Gmail label is a path such as Projects/2026')
-    .description('Create a Gmail label or Outlook category in an email account')
-    .action(async (name: string) =>
-      run(async () => {
-        if (!name.trim()) throw new EmailError('invalid_request', 'The label name is empty.');
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.createLabel(accountId, name));
-      })(),
-    );
-
-  labels
-    .command('delete')
-    .argument('<label>', 'Label ID from labels list, or the label name')
-    .description('Delete a Gmail label or Outlook category from an email account')
-    .action(async (label: string) =>
-      run(async () => {
-        if (!label.trim()) throw new EmailError('invalid_request', 'The label name is empty.');
-        const { mail, accountId } = await accountContext();
-        await printEnvelope(mail.deleteLabel(accountId, label));
-      })(),
-    );
+  registerOperations(program.command('folders').description('Work with navigable mailbox folders'), FOLDER_OPERATIONS);
+  registerOperations(
+    program.command('labels').description('Work with Gmail labels and Outlook categories'),
+    LABEL_OPERATIONS,
+  );
 
   const emails = program.command('emails').description('Read, send, and organize email');
   const listEmails = addQueryOptions(emails.command('list').description('List and filter messages'), true);
