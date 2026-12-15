@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCliProgram, runCli } from '../src/cli.js';
 import { cliExitCode } from '../src/cliOutput.js';
+import { UNCERTAIN_DELIVERY_MESSAGE } from '../src/cliMail.js';
 import { saveRemoteInstance, saveSessionToken } from '../src/cliInstances.js';
 
 interface RecordedRequest {
@@ -476,8 +477,8 @@ describe('CLI email commands', () => {
           )
         : envelope({ ok: true }),
     );
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const capture = vi.fn();
 
     await run(['emails', 'send', '--draft', 'draft_1', '--idempotency-key', 'private-replay-key'], {
@@ -486,12 +487,72 @@ describe('CLI email commands', () => {
     });
 
     expect(process.exitCode).toBe(3);
+    // The result on standard output is unchanged; the next step goes to standard error.
+    expect(JSON.parse(String(log.mock.calls[0]![0]))).toEqual({
+      data: expect.objectContaining({ operationId: 'dop_private', status: 'uncertain' }),
+    });
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(error.mock.calls[0]![0]))).toEqual({
+      error: { code: 'uncertain', message: UNCERTAIN_DELIVERY_MESSAGE },
+    });
+    expect(UNCERTAIN_DELIVERY_MESSAGE).toContain('Retrying with the same idempotency key will not send it again');
     expect(capture).toHaveBeenCalledWith(
       'operation completed',
       expect.objectContaining({ operation: 'emails send', error_code: 'uncertain', replayed: true }),
     );
     expect(capture.mock.calls.map(([event]) => event)).not.toContain('$exception');
     expect(JSON.stringify(capture.mock.calls)).not.toMatch(/private-replay-key|dop_private|draft_1/);
+  });
+
+  it('says in table output that retrying an uncertain forward with its key does not send again', async () => {
+    setupRemote((request) =>
+      request.url.pathname.endsWith('/forward')
+        ? new Response(
+            JSON.stringify({
+              data: { operationId: 'dop_private', accountId: 'acct_1', kind: 'forward', status: 'uncertain' },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        : envelope({ ok: true }),
+    );
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await run([
+      '--format',
+      'table',
+      'emails',
+      'forward',
+      'msg_1',
+      '--to',
+      'reader@example.com',
+      '--idempotency-key',
+      'private-forward-key',
+    ]);
+
+    expect(process.exitCode).toBe(3);
+    expect(error.mock.calls).toEqual([[`Error [uncertain]: ${UNCERTAIN_DELIVERY_MESSAGE}`]]);
+  });
+
+  it('prints no retry guidance for a send that succeeded or one that is still going out', async () => {
+    for (const status of ['succeeded', 'sending']) {
+      setupRemote((request) =>
+        request.url.pathname.endsWith('/send')
+          ? new Response(
+              JSON.stringify({ data: { operationId: 'dop_1', accountId: 'acct_1', kind: 'send', status } }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          : envelope({ ok: true }),
+      );
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      process.exitCode = undefined;
+
+      await run(['emails', 'send', '--draft', 'draft_1', '--idempotency-key', 'key-1']);
+
+      expect(error).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    }
   });
 
   it.each([

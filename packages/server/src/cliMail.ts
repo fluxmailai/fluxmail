@@ -21,8 +21,11 @@ interface MailCommandOptions {
   selectedAccount: () => string | undefined;
   selectedFormat: () => OutputFormat;
   reportError: (error: unknown, code: string) => void;
-  /** `failure` is the provider failure detail a local request recorded, if any. */
-  reportPartialFailure: (code: string, failure?: ProviderFailure) => void;
+  /**
+   * `failure` is the provider failure detail a local request recorded, if any. `message` is written to
+   * standard error after the result, for an outcome whose next step the result alone doesn't show.
+   */
+  reportPartialFailure: (code: string, failure?: ProviderFailure, message?: string) => void;
   /** Adds safe properties to the running command's telemetry event. */
   recordProperties: (properties: TelemetryProperties) => void;
 }
@@ -89,6 +92,15 @@ const MODIFY_ACTIONS: Record<string, string> = {
 };
 
 /**
+ * What to do about a delivery with an unknown outcome. A retry with the same key reads the stored outcome
+ * back, so a caller that retries until the command succeeds would never stop.
+ */
+export const UNCERTAIN_DELIVERY_MESSAGE =
+  'Fluxmail could not confirm whether this message was sent. Retrying with the same idempotency key will not ' +
+  'send it again. Check the Sent folder or ask the recipient, and send again with a new key only if the ' +
+  'message did not arrive.';
+
+/**
  * Reports a send, forward or schedule request that did not succeed as an error. A retry that finds the earlier
  * request with its key still marked as `sending` learns no outcome, so it reports `idempotency_in_progress`
  * rather than `uncertain`. Once that request is stale, a retry reads it back as `uncertain`.
@@ -96,7 +108,8 @@ const MODIFY_ACTIONS: Record<string, string> = {
 function reportDeliveryOutcome(options: MailCommandOptions, response: ApiEnvelope<DeliveryResult>): void {
   const { status, error } = response.data;
   if (status === 'sending') options.reportPartialFailure('idempotency_in_progress');
-  else if (status === 'uncertain') options.reportPartialFailure('uncertain', localFailure(response));
+  else if (status === 'uncertain')
+    options.reportPartialFailure('uncertain', localFailure(response), UNCERTAIN_DELIVERY_MESSAGE);
   else if (status === 'failed') options.reportPartialFailure(error?.code ?? 'internal', localFailure(response));
 }
 
