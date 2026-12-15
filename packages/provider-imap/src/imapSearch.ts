@@ -1,0 +1,648 @@
+import { createHash } from 'node:crypto';
+import { ImapFlow, type FetchMessageObject } from 'imapflow';
+import {
+  EmailError,
+  normalizeEmailQuery,
+  type EmailQuery,
+  type FolderRole,
+  type Message,
+  type MessageSearchPage,
+  type PageOpts,
+  type SearchDiagnostic,
+} from '@fluxmail/core';
+import { downloadSnippets, inspectStructure } from './body.js';
+import { isDroppedConnection, mapImapError } from './errors.js';
+import { findMailboxPath, type ResolvedFolders } from './folders.js';
+import { toImapSearches } from './query.js';
+import type { ImapMessageLocation } from './types.js';
+import { imapStep, justChecked, untilAborted, reconnectDelay } from './imapConnection.js';
+import {
+  ImapMessages,
+  HEADER_NAMES,
+  LIST_FETCH,
+  unreadableFolder,
+  fetchRows,
+  recoverMetadata,
+  snippetUnavailable,
+  isoDate,
+} from './imapMessages.js';
+import {
+  searchTimeout,
+  searchStep,
+  narrowed,
+  abandonedSearches,
+  searchUntil,
+  SEARCH_WINDOW_UIDS,
+  SEARCH_WINDOW_TEXT_UIDS,
+  SEARCH_WINDOW_MIN_UIDS,
+  SEARCH_WINDOW_MAX_UIDS,
+  SEARCH_FIRST_WINDOW_MS,
+  searchWindows,
+  type FetchAnswers,
+  answeredByFetch,
+  matchingUids,
+} from './searchWindows.js';
+
+const DEFAULT_PAGE_SIZE = 25;
+const MAX_PAGE_SIZE = 100;
+
+// Date and attachment filters are applied after the fetch, so a page may need
+// many candidates. Fetch them in batches this size.
+const FILTERED_FETCH_BATCH = 50;
+const MAX_FOLDERS_WITHOUT_DEADLINE = 10;
+// With a soft deadline, a page's first fetch takes at most this many candidates.
+// The deadline is checked only between fetches, so later fetches are sized to
+// finish by it at the pace of the ones before.
+const DEADLINE_FIRST_FETCH_BATCH = 20;
+
+interface Cursor {
+  v: 2 | 3;
+  hash: string;
+  folder: number;
+  upperUid?: number;
+  mailbox?: string;
+  uidValidity?: string;
+  /** How many UIDs the folder's next search range covers, from the pace of the page before. */
+  span?: number;
+  /**
+   * Set by older versions when a page stopped at a search the server hadn't answered, before it could fetch the
+   * matches of the ranges before. Pages now read each range's matches before searching the next, so a page with
+   * this token searches as any other.
+   */
+  retry?: true;
+  /**
+   * An earlier page left out a folder it couldn't open or a message it couldn't read, so the search can't be
+   * exhausted.
+   */
+  skipped?: true;
+  /** No folder opened on the pages before, so a search that opens none of the rest fails. */
+  noneOpened?: true;
+}
+
+function cursorHash(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+}
+
+function encodeCursor(cursor: Cursor): string {
+  return Buffer.from(JSON.stringify(cursor)).toString('base64url');
+}
+
+/** The page token doesn't fit the query or the folders it is used with. */
+
+function decodeCursor(value: string | undefined, hash: string): Cursor {
+  if (!value) return { v: 3, hash, folder: 0 };
+  try {
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as Cursor;
+    if (
+      (parsed.v !== 2 && parsed.v !== 3) ||
+      parsed.hash !== hash ||
+      !Number.isInteger(parsed.folder) ||
+      parsed.folder < 0 ||
+      (parsed.upperUid !== undefined && (!Number.isInteger(parsed.upperUid) || parsed.upperUid < 1)) ||
+      (parsed.mailbox !== undefined && typeof parsed.mailbox !== 'string') ||
+      (parsed.uidValidity !== undefined && typeof parsed.uidValidity !== 'string') ||
+      (parsed.span !== undefined && (!Number.isInteger(parsed.span) || parsed.span < 1)) ||
+      (parsed.retry !== undefined && parsed.retry !== true) ||
+      (parsed.skipped !== undefined && parsed.skipped !== true) ||
+      (parsed.noneOpened !== undefined && parsed.noneOpened !== true) ||
+      (parsed.v === 3 && parsed.upperUid !== undefined && (!parsed.mailbox || !parsed.uidValidity))
+    ) {
+      throw new Error();
+    }
+    return parsed;
+  } catch {
+    throw new EmailError('invalid_request', 'Invalid or expired IMAP page token');
+  }
+}
+
+/**
+ * The errors a reused folder listing can cause that a new one may cure: the
+ * folder has gone or is refused, or the server dropped the connection, which
+ * listing the folders would have found and replaced.
+ */
+function staleListing(error: unknown): boolean {
+  if (!(error instanceof EmailError)) return false;
+  return (
+    error.code === 'not_found' ||
+    (error.failure?.phase === 'select' && error.failure.reason === 'server_no') ||
+    isDroppedConnection(error)
+  );
+}
+
+function folderUnavailable(path: string): SearchDiagnostic {
+  return {
+    code: 'folder_unavailable',
+    severity: 'warning',
+    message: `Fluxmail couldn't open the folder "${path}", so this result leaves out its mail. The mail server's reply to opening it was incomplete or invalid.`,
+  };
+}
+
+function messagesUnavailable(path: string, count: number): SearchDiagnostic {
+  return {
+    code: 'message_unavailable',
+    severity: 'warning',
+    message:
+      count === 1
+        ? `Fluxmail couldn't read a message in the folder "${path}", so this result leaves it out. The mail server's reply for it was invalid.`
+        : `Fluxmail couldn't read ${count} messages in the folder "${path}", so this result leaves them out. The mail server's replies for them were invalid.`,
+  };
+}
+
+/** Lists and searches messages, a page at a time. */
+export abstract class ImapSearch extends ImapMessages {
+  async listMessages(query: EmailQuery, page?: PageOpts): Promise<MessageSearchPage> {
+    if (!page?.signal) return this.listMessagesWithClient(query, page);
+    const signal = page.signal;
+    const idleMs = this.options.searchConnectionIdleMs;
+    for (let attempt = 0; ; attempt++) {
+      const closes = this.closes;
+      // The connection the last search left, on the first try only.
+      const kept = attempt === 0 && idleMs !== undefined ? await this.takeIdleSearch(signal) : undefined;
+      const client = kept ?? this.newClient();
+      const close = () => client.close();
+      signal.addEventListener('abort', close, { once: true });
+      // A kept connection has answered a check, so it counts as open.
+      let connected = kept !== undefined;
+      // Whether the connection answered everything the call sent it.
+      let settled = false;
+      try {
+        signal.throwIfAborted();
+        if (!kept) await imapStep('connect', () => untilAborted(client.connect(), signal));
+        connected = true;
+        signal.throwIfAborted();
+        const result = await this.listMessagesWithClient(query, page, client);
+        settled = true;
+        return result;
+      } catch (error) {
+        // A connection kept since this one started may hold the place on the server that it needs.
+        const freed = !connected && this.closeIdleSearch();
+        signal.throwIfAborted();
+        const mapped = mapImapError(error);
+        // A call the server answered with a refusal of its own, such as a folder that doesn't exist, leaves
+        // the connection as good as before.
+        settled = mapped.code === 'not_found' || mapped.code === 'invalid_request';
+        // The search runs on its own connection. When the server drops it
+        // while it opens, such as at its connection limit, connect once more.
+        if (attempt > 0 || connected || !(freed || isDroppedConnection(mapped))) throw mapped;
+      } finally {
+        signal.removeEventListener('abort', close);
+        justChecked.delete(client);
+        // Only a connection that answered everything it was sent is kept. An
+        // abandoned search is still running on its connection.
+        const reusable =
+          settled && client.usable && !signal.aborted && this.closes === closes && !abandonedSearches.has(client);
+        if (reusable && idleMs !== undefined) this.keepIdleSearch(client, idleMs);
+        else client.close();
+      }
+      await untilAborted(reconnectDelay(), signal);
+    }
+  }
+
+  private async listMessagesWithClient(
+    query: EmailQuery,
+    page?: PageOpts,
+    searchClient?: ImapFlow,
+  ): Promise<MessageSearchPage> {
+    const normalized = normalizeEmailQuery(query);
+    if (!normalized.success) {
+      throw new EmailError('invalid_request', normalized.diagnostics.map((item) => item.message).join(' '), {
+        diagnostics: normalized.diagnostics,
+      });
+    }
+    query = normalized.query;
+    if (page?.includeSearchContext && !query.text) {
+      throw new EmailError('invalid_request', 'includeSearchContext requires a portable text query.');
+    }
+    if (!query.folder) return this.listMessagesIn(await this.refreshFolders(searchClient), query, page, searchClient);
+    const closes = this.closes;
+    const recent = await this.recentFolders(searchClient, query.folder);
+    try {
+      return await this.listMessagesIn(recent.folders, query, page, searchClient);
+    } catch (error) {
+      // A search changes nothing, so it can run again with the folders as they are now. A caller's own
+      // connection that the failure closed can't list them, so its error stands.
+      // close() discarded this provider, so it must not open a connection.
+      const closed = this.closes !== closes || (searchClient && !searchClient.usable);
+      if (!recent.reused || !staleListing(error) || closed) throw error;
+      // A folder refused on the first try was already selected twice, so this try selects it once.
+      return this.listMessagesIn(await this.refreshFolders(searchClient), query, page, searchClient, false);
+    }
+  }
+
+  private async listMessagesIn(
+    folders: ResolvedFolders,
+    query: EmailQuery,
+    page: PageOpts | undefined,
+    searchClient: ImapFlow | undefined,
+    reselect = true,
+  ): Promise<MessageSearchPage> {
+    const explicit = query.folder;
+    let paths: string[];
+    if (explicit) {
+      const rolePath = this.rolePath(explicit as FolderRole, folders);
+      const listedPath = findMailboxPath(folders.selectablePaths, explicit);
+      if (!rolePath && !listedPath && (explicit === 'starred' || explicit === 'all'))
+        paths = this.allMailPaths(folders);
+      else if (!rolePath && !listedPath) throw new EmailError('not_found', `No folder named "${explicit}"`);
+      else paths = [rolePath ?? listedPath!];
+    } else {
+      paths = this.allMailPaths(folders);
+    }
+    const normalizedQuery = { ...query, ...(explicit === 'starred' ? { starred: true } : {}), folder: undefined };
+    // Hash the resolved paths rather than the folder as typed, so either Unicode spelling of a name
+    // continues the same pages.
+    const hash = cursorHash({ query: normalizedQuery, paths });
+    // A listing with no criteria but dates may read the folder's messages, so a connection that already
+    // had the folder open asks the server about mail that arrived or left since.
+    const refresh = toImapSearches(normalizedQuery, true, { datesFirst: true }).some((search) =>
+      answeredByFetch(search, 'dates'),
+    );
+    const cursor = decodeCursor(page?.pageToken, hash);
+    const pageSize = Math.min(Math.max(page?.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE);
+    const items: Message[] = [];
+    let folderIndex = cursor.folder;
+    let upperUid = cursor.upperUid;
+    let nextCursor: Cursor | undefined;
+    let inspectedCandidates = 0;
+    let foldersScanned = 0;
+    // Folders this page couldn't open, and the first one's error.
+    const closes = this.closes;
+    let foldersSkipped = 0;
+    let skipped: EmailError | undefined;
+    // Messages this page's folders hold that the server gave no readable reply for.
+    let unreadable = 0;
+    let incompleteReason: 'scan_limit' | 'time_limit' | undefined;
+    const diagnostics: SearchDiagnostic[] = [];
+    const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
+
+    searchFolders: for (; folderIndex < paths.length; folderIndex++, upperUid = undefined) {
+      page?.signal?.throwIfAborted();
+      if (page?.softDeadlineAt !== undefined && Date.now() >= page.softDeadlineAt) {
+        nextCursor = folderIndex === cursor.folder ? cursor : { v: 3, hash, folder: folderIndex };
+        incompleteReason = 'time_limit';
+        break;
+      }
+      // A page with a soft deadline searches folders until the deadline, so a mailbox with many
+      // folders still reaches the later ones. Without a deadline, a page stops after ten folders.
+      if (page?.softDeadlineAt === undefined && foldersScanned + foldersSkipped >= MAX_FOLDERS_WITHOUT_DEADLINE) {
+        nextCursor = { v: 3, hash, folder: folderIndex };
+        incompleteReason = 'scan_limit';
+        break;
+      }
+      const path = paths[folderIndex]!;
+      try {
+        await this.withMailbox(
+          path,
+          async (client, uidValidity) => {
+            if (
+              folderIndex === cursor.folder &&
+              ((cursor.mailbox && cursor.mailbox !== path) ||
+                (cursor.uidValidity && cursor.uidValidity !== uidValidity))
+            ) {
+              throw new EmailError('invalid_request', 'The mailbox changed after this IMAP page token was issued.');
+            }
+            // Set when the folder is searched in UID ranges, so its next page starts at this page's pace.
+            let span: number | undefined;
+            let unreadableHere = 0;
+            const resumeAt = (uid: number): Cursor => ({
+              v: 3,
+              hash,
+              folder: folderIndex,
+              upperUid: uid,
+              mailbox: path,
+              uidValidity,
+              ...(span !== undefined ? { span } : {}),
+            });
+            const gmailRaw = client.capabilities.has('X-GM-EXT-1');
+            const mailbox = client.mailbox || undefined;
+            const firstSpan = query.text ? SEARCH_WINDOW_TEXT_UIDS : SEARCH_WINDOW_UIDS;
+            // Gmail indexes its search. Other servers may read every message, so a
+            // large folder is searched in UID ranges that each finish quickly.
+            const windowed =
+              page?.softDeadlineAt !== undefined &&
+              !gmailRaw &&
+              typeof mailbox?.uidNext === 'number' &&
+              mailbox.exists > firstSpan;
+            // Gmail's search is indexed and complete. Elsewhere a listing with no criteria reads the folder's
+            // messages instead of searching, since a server's search can disagree with what the folder holds. One
+            // searched in ranges, or in a small folder, also reads their arrival dates, since some servers take as
+            // long to search a few messages as the whole folder. The server then searches any other criteria only
+            // in the messages from those dates.
+            const byFetch: FetchAnswers = gmailRaw
+              ? 'none'
+              : windowed || (mailbox?.exists ?? Infinity) <= SEARCH_WINDOW_UIDS
+                ? 'dates'
+                : 'unfiltered';
+            const searches = toImapSearches(normalizedQuery, gmailRaw, { datesFirst: byFetch === 'dates' });
+            // A slow server-side search can outlast the caller's hard deadline, and a
+            // server that sends nothing while it searches can outlast the connection.
+            // A search in UID ranges stops at the soft deadline. A search of a whole
+            // folder does once this page has finished a folder, and returns what the
+            // page has. The dedicated search connection is closed afterwards.
+            const searchDeadlineAt = searchClient && foldersScanned > 0 ? page?.softDeadlineAt : undefined;
+            // Fetch candidates in batches with one UID FETCH each, and look up and save
+            // their stored locations once per batch, instead of a round trip per message.
+            let msPerCandidate: number | undefined;
+            const pendingSaves: ImapMessageLocation[] = [];
+            // Search context reads each message, so check the deadline per message for it.
+            // Otherwise only a new batch costs a round trip. Previews are read once the
+            // candidates given are.
+            const perMessageReads = Boolean(page?.includeSearchContext && query.text);
+            /**
+             * Read candidates, newest first, into the page. Returns true once the page has set
+             * where the next one starts: it is full, out of time or at the scan limit. nextUpper is
+             * where the next page starts if the page reaches the scan limit at the last candidate.
+             */
+            const readCandidates = async (candidates: number[], nextUpper?: number): Promise<boolean> => {
+              const uids = candidates.filter((uid) => upperUid === undefined || uid <= upperUid);
+              let batch = new Map<number, FetchMessageObject>();
+              let batchUnreadable = new Set<number>();
+              let batchWithoutStructure = new Set<number>();
+              let stored: Map<number, ImapMessageLocation | null> | undefined;
+              let batchEnd = 0;
+              const previews: { message: Message; fetched: FetchMessageObject }[] = [];
+              candidates: for (let index = 0; index < uids.length; index++) {
+                const uid = uids[index]!;
+                page?.signal?.throwIfAborted();
+                // A page reads at least one candidate, so a search that used up the
+                // soft deadline still moves the next page forward.
+                if (
+                  (index >= batchEnd || perMessageReads) &&
+                  (index > 0 || items.length > 0) &&
+                  page?.softDeadlineAt !== undefined &&
+                  Date.now() >= page.softDeadlineAt
+                ) {
+                  nextCursor = resumeAt(uid);
+                  incompleteReason = 'time_limit';
+                  break candidates;
+                }
+                if (inspectedCandidates >= 1_000) {
+                  nextCursor = resumeAt(uid);
+                  incompleteReason = 'scan_limit';
+                  break candidates;
+                }
+                if (index >= batchEnd) {
+                  // Without local filters every fetched message joins the page, so fetch
+                  // what the page still needs plus one to tell whether more remain. Past
+                  // the soft deadline, the one candidate this page must read is enough.
+                  const left = page?.softDeadlineAt === undefined ? Infinity : page.softDeadlineAt - Date.now();
+                  const fitsInTime =
+                    left === Infinity
+                      ? Infinity
+                      : msPerCandidate === undefined
+                        ? DEADLINE_FIRST_FETCH_BATCH
+                        : Math.max(1, Math.floor(left / msPerCandidate));
+                  const needed = localFilter ? FILTERED_FETCH_BATCH : pageSize - items.length + 1;
+                  const wanted = left <= 0 ? 1 : Math.min(needed, fitsInTime);
+                  batchEnd = index + Math.min(wanted, 1_000 - inspectedCandidates, uids.length - index);
+                  const batchUids = uids.slice(index, batchEnd);
+                  const fetchStarted = Date.now();
+                  const fetchedBatch = await this.fetchBatch(client, batchUids);
+                  batch = fetchedBatch.messages;
+                  batchUnreadable = fetchedBatch.unreadable;
+                  batchWithoutStructure = fetchedBatch.withoutStructure;
+                  msPerCandidate = Math.max(0, Date.now() - fetchStarted) / batchUids.length;
+                  stored = await this.findStoredLocations(path, uidValidity, [...batch.keys()]);
+                }
+                inspectedCandidates += 1;
+                const fetched = batch.get(uid);
+                if (!fetched) {
+                  // Counted as the page reaches it, so a page that stops earlier leaves it to the next one.
+                  if (batchUnreadable.has(uid)) unreadableHere += 1;
+                  continue;
+                }
+                const receivedAt = isoDate(fetched.internalDate ?? fetched.envelope?.date);
+                if (query.after && receivedAt < `${query.after}T00:00:00.000Z`) continue;
+                if (query.before && receivedAt >= `${query.before}T00:00:00.000Z`) continue;
+                if (query.hasAttachment !== undefined) {
+                  // Without its BODYSTRUCTURE, nothing says whether the message has an attachment.
+                  if (batchWithoutStructure.has(uid)) {
+                    unreadableHere += 1;
+                    continue;
+                  }
+                  const hasAttachment = inspectStructure(fetched.bodyStructure).attachments.some(
+                    (attachment) => attachment.disposition !== 'inline',
+                  );
+                  if (hasAttachment !== query.hasAttachment) continue;
+                }
+                if (items.length === pageSize) {
+                  nextCursor = resumeAt(uid);
+                  break candidates;
+                }
+                const message = await this.toMessage(client, path, uidValidity, fetched, {
+                  snippet: page?.includeSnippet === true && perMessageReads,
+                  snippetDiagnostics: diagnostics,
+                  ...(page?.includeSearchContext && query.text
+                    ? { searchContextText: query.text, searchContextDiagnostics: diagnostics }
+                    : {}),
+                  signal: page?.signal,
+                  ...(stored ? { existing: stored.get(uid) ?? null } : {}),
+                  pendingSaves,
+                });
+                items.push(message);
+                if (page?.includeSnippet === true && !perMessageReads) previews.push({ message, fetched });
+              }
+              // A page that read its last candidate at the scan limit starts the next one below them.
+              if (
+                nextCursor === undefined &&
+                inspectedCandidates >= 1_000 &&
+                nextUpper !== undefined &&
+                nextUpper >= 1
+              ) {
+                nextCursor = resumeAt(nextUpper);
+                incompleteReason = 'scan_limit';
+              }
+              await this.addSnippets(client, previews, diagnostics, page?.signal, page?.softDeadlineAt);
+              return nextCursor !== undefined;
+            };
+            // Search the folder, reading each search's matches as they come in.
+            const searchFolder = async (): Promise<void> => {
+              if (windowed && page?.softDeadlineAt !== undefined && typeof mailbox?.uidNext === 'number') {
+                const resumed = folderIndex === cursor.folder ? cursor : undefined;
+                // A folder this small was one search before, so its ranges may grow to cover all of
+                // it. Deleted mail can leave its few messages spread over many UIDs.
+                const maxSpan = mailbox.exists > SEARCH_WINDOW_UIDS ? SEARCH_WINDOW_MAX_UIDS : Infinity;
+                const windows = await searchWindows(
+                  client,
+                  searches,
+                  {
+                    topUid: upperUid ?? mailbox.uidNext - 1,
+                    // An open connection learns of new mail but not of its UIDs.
+                    openTop: upperUid === undefined,
+                    maxSpan,
+                    byFetch,
+                  },
+                  {
+                    deadlineAt: page.softDeadlineAt,
+                    raceDeadline: searchClient !== undefined,
+                    firstRangeMs: foldersScanned === 0 ? SEARCH_FIRST_WINDOW_MS : 0,
+                  },
+                  // A page that stops while reading starts the next one at this page's pace.
+                  (matches, current, nextUpper) => {
+                    span = current;
+                    return readCandidates(matches, nextUpper);
+                  },
+                  resumed?.span === undefined
+                    ? firstSpan
+                    : Math.min(maxSpan, Math.max(SEARCH_WINDOW_MIN_UIDS, resumed.span)),
+                  page.signal,
+                );
+                span = windows.span;
+                if (windows.abandoned) {
+                  // The smallest range had as long as any page gives it, so a next page would do no better.
+                  if (windows.stuck && foldersScanned === 0) throw searchTimeout();
+                  // The matches of the ranges before are already on the page.
+                  nextCursor =
+                    windows.upperUid === undefined
+                      ? { v: 3, hash, folder: folderIndex, span }
+                      : resumeAt(windows.upperUid);
+                  incompleteReason = 'time_limit';
+                } else if (windows.timedOut && windows.upperUid !== undefined) {
+                  nextCursor = resumeAt(windows.upperUid);
+                  incompleteReason = 'time_limit';
+                }
+                return;
+              }
+              let found: number[] | undefined;
+              for (const search of searches) {
+                page?.signal?.throwIfAborted();
+                const narrowedSearch = narrowed(search, found);
+                const matches = await searchStep(async () =>
+                  searchDeadlineAt === undefined
+                    ? matchingUids(client, narrowedSearch, byFetch)
+                    : searchUntil(client, narrowedSearch, searchDeadlineAt, byFetch),
+                );
+                if (matches === undefined) {
+                  nextCursor = { v: 3, hash, folder: folderIndex };
+                  incompleteReason = 'time_limit';
+                  return;
+                }
+                if (found === undefined) {
+                  found = matches;
+                } else {
+                  const matched = new Set(matches);
+                  found = found.filter((uid) => matched.has(uid));
+                }
+                if (!found.length) break;
+              }
+              await readCandidates((found ?? []).sort((a, b) => b - a));
+            };
+            await searchFolder();
+            if (unreadableHere) {
+              unreadable += unreadableHere;
+              diagnostics.push(messagesUnavailable(path, unreadableHere));
+            }
+            await this.saveLocations(pendingSaves);
+          },
+          searchClient,
+          refresh,
+          reselect,
+        );
+      } catch (error) {
+        // A folder the caller named fails the page. close() discarded this provider, so it must not open a
+        // connection for the next folder.
+        if (paths.length === 1 || !unreadableFolder(error) || this.closes !== closes) throw error;
+        skipped ??= error;
+        foldersSkipped += 1;
+        diagnostics.push(folderUnavailable(path));
+        // A search connection the failure closed ends the page, and the next page goes on from the next
+        // folder on a new connection.
+        if (searchClient && !searchClient.usable) {
+          if (folderIndex + 1 < paths.length) {
+            nextCursor = { v: 3, hash, folder: folderIndex + 1 };
+            incompleteReason = 'scan_limit';
+          }
+          break searchFolders;
+        }
+        continue;
+      }
+      foldersScanned += 1;
+      if (nextCursor) break searchFolders;
+    }
+    // A search that tried every folder and opened none of them has nothing to show for them. One that stopped at
+    // the folder limit or its deadline goes on from the next folder.
+    const noneOpened = !foldersScanned && (!page?.pageToken || cursor.noneOpened === true);
+    if (skipped && noneOpened && !nextCursor) throw skipped;
+    const anySkipped = foldersSkipped > 0 || unreadable > 0 || cursor.skipped === true;
+    if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true, ...(noneOpened ? { noneOpened } : {}) };
+
+    const out: MessageSearchPage = {
+      items,
+      exhausted: !nextCursor && folderIndex >= paths.length && !anySkipped,
+      ...(diagnostics.length ? { diagnostics } : {}),
+      ...(localFilter ? { inspectedCandidates } : {}),
+    };
+    if (nextCursor) out.nextPageToken = encodeCursor(nextCursor);
+    if (nextCursor && incompleteReason) {
+      out.incomplete = true;
+      out.incompleteReason = incompleteReason;
+    }
+    return out;
+  }
+
+  /**
+   * Adds previews to a page's messages with one fetch per text part and encoding.
+   * Past the soft deadline it stops between fetches, so the page keeps its
+   * metadata and the remaining previews are reported unavailable.
+   */
+  private async addSnippets(
+    client: ImapFlow,
+    previews: { message: Message; fetched: FetchMessageObject }[],
+    diagnostics: SearchDiagnostic[],
+    signal: AbortSignal | undefined,
+    deadlineAt: number | undefined,
+  ): Promise<void> {
+    const entries = previews.flatMap(({ fetched }) =>
+      fetched.bodyStructure
+        ? [{ uid: fetched.uid, structure: fetched.bodyStructure, parts: inspectStructure(fetched.bodyStructure) }]
+        : [],
+    );
+    const snippets = entries.length
+      ? await downloadSnippets(client, entries, deadlineAt)
+      : new Map<number, string | undefined>();
+    signal?.throwIfAborted();
+    for (const { message, fetched } of previews) {
+      // A message read without its BODYSTRUCTURE has no part to take a preview from.
+      if (!fetched.bodyStructure || !snippets.has(fetched.uid)) {
+        diagnostics.push(snippetUnavailable());
+        continue;
+      }
+      const snippet = snippets.get(fetched.uid);
+      if (snippet !== undefined) message.snippet = snippet;
+    }
+  }
+
+  /**
+   * Fetches list metadata for several UIDs with one UID FETCH. Expunged UIDs are absent. A message the
+   * fetch returned nothing for is read as recoverMetadata describes. unreadable has the UIDs the folder
+   * holds that couldn't be read that way either, and withoutStructure those read without a BODYSTRUCTURE.
+   */
+  private async fetchBatch(
+    client: ImapFlow,
+    uids: number[],
+  ): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: Set<number>; withoutStructure: Set<number> }> {
+    const messages = new Map<number, FetchMessageObject>();
+    const complete = { messages, unreadable: new Set<number>(), withoutStructure: new Set<number>() };
+    if (!uids.length) return complete;
+    return imapStep('fetch', async () => {
+      for await (const message of client.fetch(uids.join(','), LIST_FETCH, { uid: true })) {
+        messages.set(message.uid, message);
+      }
+      const missing = uids.filter((uid) => !messages.has(uid));
+      if (!missing.length) return complete;
+      // An expunged UID answers nothing here either, and is left out as before.
+      const held = await fetchRows(client, missing, { uid: true });
+      const recovered = await recoverMetadata(
+        client,
+        missing.filter((uid) => held.has(uid)),
+        HEADER_NAMES,
+      );
+      for (const [uid, message] of recovered.messages) messages.set(uid, message);
+      return {
+        messages,
+        unreadable: new Set(recovered.unreadable),
+        withoutStructure: new Set(recovered.withoutStructure),
+      };
+    });
+  }
+}
