@@ -1,7 +1,7 @@
 ---
 title: "Upgrade Fluxmail"
 description: "Back up an installation, check client compatibility, and verify an upgrade."
-updated: '2026-11-15'
+updated: '2026-12-09'
 ---
 
 Before upgrading, check the release notes and the version-specific [upgrade guides](/docs/upgrades/0.35.0). Apply every relevant migration guide between your current version and the target version. Clients may need updates before the server, especially when response formats change.

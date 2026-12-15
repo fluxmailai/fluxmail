@@ -1,7 +1,7 @@
 ---
 title: 'Email search'
 description: 'Use the same portable search syntax with Fluxmail CLI, MCP, and REST clients.'
-updated: '2026-11-11'
+updated: '2026-12-11'
 ---
 
 Fluxmail has one portable search syntax for Gmail, Outlook, and IMAP mailboxes. You can use it with `fluxmail emails search`, `fluxmail emails search-batch`, the `query` argument of the `list_emails` and `list_emails_batch` MCP tools, or the REST search operations. `search_emails` and `search_emails_batch` are other names for those two tools.
