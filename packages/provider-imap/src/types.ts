@@ -28,7 +28,6 @@ export interface ImapMessageLocation {
   references?: string[];
   threadId: string;
   draftId?: string;
-  subject?: string;
   date?: string;
 }
 

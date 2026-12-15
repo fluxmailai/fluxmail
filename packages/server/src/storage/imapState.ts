@@ -14,7 +14,6 @@ function fromRow(row: typeof imapMessages.$inferSelect): ImapMessageLocation {
     ...(row.references ? { references: JSON.parse(row.references) as string[] } : {}),
     threadId: row.threadId,
     ...(row.draftId ? { draftId: row.draftId } : {}),
-    ...(row.subject !== null ? { subject: row.subject } : {}),
     ...(row.date !== null ? { date: row.date } : {}),
   };
 }
@@ -135,7 +134,7 @@ export class SqliteImapStateStore implements ImapStateStore {
       references: location.references ? JSON.stringify(location.references) : null,
       threadId: location.threadId,
       draftId: location.draftId ?? null,
-      subject: location.subject ?? null,
+      subject: null,
       date: location.date ?? null,
       updatedAt: Date.now(),
     };
