@@ -15,7 +15,7 @@
     "format": "bun fmt",
     "format:check": "bun fmt --check",
     "typecheck": "pnpm -r typecheck && tsc -p test/fixtures/tsconfig.source.json",
-    "test": "pnpm -r test && vitest run scripts/*.test.ts",
+    "test": "vitest run",
     "docs:generate": "pnpm build && tsx scripts/generate-public-docs.ts",
     "docs:check": "tsx scripts/generate-public-docs.ts --check && tsx scripts/validate-public-docs.ts",
     "docs:preview": "tsx scripts/preview-public-docs.ts",

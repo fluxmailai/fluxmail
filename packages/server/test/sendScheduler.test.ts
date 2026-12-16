@@ -341,7 +341,9 @@ describe('SendScheduler', () => {
     await settle();
 
     expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'sent', sentMessageId: 'smtp_delivery' });
-    await vi.advanceTimersByTimeAsync(3_600_000);
+    // Past the 5-minute claim lease and the longest retry backoff, 15 minutes. Each simulated second
+    // runs a poll, so a longer wait only makes the test slower.
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(send).toHaveBeenCalledTimes(1);
   });
 
