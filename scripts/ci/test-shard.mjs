@@ -124,7 +124,7 @@ function main() {
   const timed = files.filter((file) => file in timings).length;
   console.log(
     `Shard ${index + 1} of ${count}: ${mine.length} of ${files.length} test files, about ${Math.round(shards[index].ms / 1000)}s of file time. ` +
-      `${timed} files have a time from main. Partition ${print.slice(0, 12)}.`,
+      `${timed} files have a recorded time. Partition ${print.slice(0, 12)}.`,
   );
 
   const report = path.join(out, 'vitest.json');
