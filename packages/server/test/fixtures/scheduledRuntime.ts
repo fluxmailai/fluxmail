@@ -1,6 +1,6 @@
 // Controlled provider for process integration tests. No real mail provider is loaded.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { DraftInput, EmailProvider, Message } from '@fluxmail/core';
 import { GMAIL_CAPABILITIES } from '@fluxmail/provider-gmail';
@@ -48,7 +48,6 @@ const provider = {
   async send(input: { draftId: string }) {
     await getDraft(input.draftId);
     const result = { id: `sent_${input.draftId}`, threadId: input.draftId };
-    appendFileSync(path.join(directory, 'deliveries.jsonl'), `${JSON.stringify(result)}\n`);
     if (crashPoint === 'provider-pending') await pause();
     return result;
   },
