@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isNamedPermissionProfile, permissionPolicyForProfile } from '../packages/server/src/permissions.js';
 import { sharedToolTarget } from '../packages/core/src/mcp/tools.js';
-import { formatWithOxfmt, listServerTools } from './mcp-server-tools.js';
+import { formatSource, listServerTools } from './mcp-server-tools.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const TEMPLATE = path.join(ROOT, 'mcpb/manifest.template.json');
@@ -46,13 +46,13 @@ async function generateTemplate(current: string): Promise<string> {
     name: tool.name,
     description: summary(tool.name, tool.description ?? ''),
   }));
-  // oxfmt keeps an object on one line when it starts there, so each short tool entry stays on one line.
+  // bun fmt keeps an object on one line when it starts there, so each short tool entry stays on one line.
   template.tools = tools.map((_, index) => `@@tool${index}@@`);
   const source = JSON.stringify(template, null, 2).replace(/"@@tool(\d+)@@"/g, (_, index: string) => {
     const { name, description } = tools[Number(index)]!;
     return `{ "name": ${JSON.stringify(name)}, "description": ${JSON.stringify(description)} }`;
   });
-  return formatWithOxfmt(TEMPLATE, `${source}\n`);
+  return formatSource(TEMPLATE, `${source}\n`);
 }
 
 async function main(): Promise<void> {

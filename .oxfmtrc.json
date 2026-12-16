@@ -1,5 +1,4 @@
 {
-  "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "ignorePatterns": ["**/LICENSE.md", "docs/public/**/*.md"],
   "printWidth": 120,
   "singleQuote": true,
