@@ -6,13 +6,23 @@ import { limitPdfWorkerMemory, PdfMemoryLimitError } from '../src/mcp/pdfMemory.
 const mebibyte = 1024 * 1024;
 let held = 0;
 const memory = limitPdfWorkerMemory(16 * mebibyte, () => held);
+// The limit remembers a refused allocation for the rest of the worker's life, and the tests run in a
+// random order, so check that it starts within the limit before any test can exceed it.
+const startedWithinLimit = (() => {
+  try {
+    memory.assertWithinLimit();
+    return true;
+  } catch {
+    return false;
+  }
+})();
 afterEach(() => {
   held = 0;
 });
 
 describe('PDF worker memory limit', () => {
   it('refuses an allocation that would exceed the budget and remembers it', () => {
-    expect(() => memory.assertWithinLimit()).not.toThrow();
+    expect(startedWithinLimit).toBe(true);
     expect(() => new Uint8Array(32 * mebibyte)).toThrow(PdfMemoryLimitError);
     expect(() => new Float64Array(3 * mebibyte)).toThrow(PdfMemoryLimitError);
     expect(() => new ArrayBuffer(17 * mebibyte)).toThrow(PdfMemoryLimitError);

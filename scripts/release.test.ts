@@ -100,11 +100,16 @@ describe('release preflight', () => {
     const workflow = await readFile(path.join(repositoryRoot, '.github/workflows/publish-release.yml'), 'utf8');
     const manifest = JSON.parse(await readFile(path.join(repositoryRoot, 'package.json'), 'utf8'));
 
-    // The validation matrix runs these two commands in place of `pnpm test`. Update both
-    // together if the root test script changes.
-    expect(manifest.scripts.test).toBe('pnpm -r test && vitest run scripts/*.test.ts');
-    expect(workflow).toContain("test: pnpm -r --filter '!fluxmail' test && pnpm exec vitest run scripts/*.test.ts\n");
-    expect(workflow).toContain('test: pnpm --filter fluxmail test\n');
+    // `pnpm test` runs every project in vitest.config.ts. The validation matrix splits them between
+    // its parts, and together the parts must run each project.
+    const config = await readFile(path.join(repositoryRoot, 'vitest.config.ts'), 'utf8');
+    const projects = [...config.matchAll(/name: '([^']+)'/g)].map((match) => match[1]);
+    const commands = [...workflow.matchAll(/^ +test: pnpm exec vitest run (.+)$/gm)].map((match) => match[1]);
+    const validated = commands.flatMap((command) => [...command.matchAll(/--project (\S+)/g)].map((match) => match[1]));
+    expect(manifest.scripts.test).toBe('vitest run');
+    expect(commands).toHaveLength(2);
+    expect(projects.length).toBeGreaterThan(0);
+    expect(validated.toSorted()).toEqual(projects.toSorted());
   });
 
   it('accepts the expected npm trusted publisher', () => {

@@ -37,6 +37,32 @@ const imapPort = Number(process.env.GREENMAIL_IMAPS_PORT ?? 3993);
 const smtpsPort = Number(process.env.GREENMAIL_SMTPS_PORT ?? 3465);
 
 describe.skipIf(!host || !existsSync(cliPath))('IMAP CLI integration', () => {
+  const connectionArgs = [
+    '--email',
+    'cli@example.com',
+    '--imap-host',
+    host!,
+    '--imap-port',
+    String(imapPort),
+    '--imap-security',
+    'tls',
+    '--imap-user',
+    'cli',
+    '--imap-password-env',
+    'CLI_IMAP_PASSWORD',
+    '--smtp-host',
+    host!,
+    '--smtp-port',
+    String(smtpsPort),
+    '--smtp-security',
+    'tls',
+    '--smtp-user',
+    'cli',
+  ];
+  // The tests run in a random order, so the account they share is added here.
+  let added: ReturnType<typeof run>;
+  let accountId: string | undefined;
+
   beforeAll(async () => {
     const setup = run(['setup', '--name', 'CLI integration owner', '--email', ownerEmail]);
     expect(setup.status, setup.stderr).toBe(0);
@@ -54,36 +80,15 @@ describe.skipIf(!host || !existsSync(cliPath))('IMAP CLI integration', () => {
     } finally {
       await client.logout();
     }
-  });
+
+    added = run(['accounts', 'add', 'imap', ...connectionArgs]);
+    accountId = added.stdout.match(/account id: ([^)]+)/)?.[1];
+  }, 30_000);
 
   it('adds, lists, configures, and reauthorizes an IMAP account', () => {
-    const connectionArgs = [
-      '--email',
-      'cli@example.com',
-      '--imap-host',
-      host!,
-      '--imap-port',
-      String(imapPort),
-      '--imap-security',
-      'tls',
-      '--imap-user',
-      'cli',
-      '--imap-password-env',
-      'CLI_IMAP_PASSWORD',
-      '--smtp-host',
-      host!,
-      '--smtp-port',
-      String(smtpsPort),
-      '--smtp-security',
-      'tls',
-      '--smtp-user',
-      'cli',
-    ];
-    const added = run(['accounts', 'add', 'imap', ...connectionArgs]);
     expect(added.status, added.stderr).toBe(0);
     expect(added.stdout).toMatch(/Connected cli@example.com/);
     expect(added.stdout).toMatch(/Warning: no drafts folder could be resolved/);
-    const accountId = added.stdout.match(/account id: ([^)]+)/)?.[1];
     expect(accountId).toMatch(/^acct_/);
 
     const listed = run(['accounts', 'list']);
@@ -106,12 +111,7 @@ describe.skipIf(!host || !existsSync(cliPath))('IMAP CLI integration', () => {
   }, 30_000);
 
   it('rejects nonexistent folder mappings and literal password flags', () => {
-    const listed = run(['accounts', 'list']);
-    expect(listed.status, listed.stderr).toBe(0);
-    const accounts = JSON.parse(listed.stdout).data as Array<{ id: string; provider: string; email: string }>;
-    const accountId = accounts.find(
-      (account) => account.provider === 'imap' && account.email === 'cli@example.com',
-    )?.id;
+    expect(added.status, added.stderr).toBe(0);
     expect(accountId).toBeTruthy();
 
     const missing = run(['accounts', 'configure', accountId!, '--trash-folder', 'Does Not Exist']);
@@ -143,6 +143,7 @@ describe.skipIf(!host || !existsSync(cliPath))('IMAP CLI integration', () => {
   }, 30_000);
 
   it('exits after listing a full page from IMAP', () => {
+    expect(added.status, added.stderr).toBe(0);
     const listed = run(['emails', 'list', '--folder', 'inbox', '--page-size', '100']);
 
     expect(listed.error, listed.stderr).toBeUndefined();

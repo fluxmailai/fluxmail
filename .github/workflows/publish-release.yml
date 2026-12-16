@@ -112,10 +112,10 @@ jobs:
         include:
           - part: checks and package tests
             checks: true
-            test: pnpm -r --filter '!fluxmail' test && pnpm exec vitest run scripts/*.test.ts
+            test: pnpm exec vitest run --project core --project provider-gmail --project provider-imap --project provider-outlook --project scripts
           - part: server tests
             checks: false
-            test: pnpm --filter fluxmail test
+            test: pnpm exec vitest run --project server-unit --project server-integration
 
     steps:
       - name: Check out approved release tree

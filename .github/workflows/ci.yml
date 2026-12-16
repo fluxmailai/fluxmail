@@ -62,7 +62,7 @@ jobs:
 
   # The suites run on separate runners at the same time. The server's
   # integration project holds the files named *E2E.test.ts and
-  # *Integration.test.ts (see packages/server/vitest.config.ts).
+  # *Integration.test.ts (see vitest.config.ts).
   test:
     name: Test (${{ matrix.part }})
     runs-on: ubuntu-latest
@@ -73,13 +73,13 @@ jobs:
         include:
           - part: packages
             greenmail: true
-            command: pnpm -r --filter '!fluxmail' test && pnpm exec vitest run scripts/*.test.ts
+            command: pnpm exec vitest run --project core --project provider-gmail --project provider-imap --project provider-outlook --project scripts
           - part: server unit
             greenmail: false
-            command: pnpm --filter fluxmail exec vitest run --project unit
+            command: pnpm exec vitest run --project server-unit
           - part: server integration
             greenmail: true
-            command: pnpm --filter fluxmail exec vitest run --project integration
+            command: pnpm exec vitest run --project server-integration
 
     steps:
       - name: Check out repository
