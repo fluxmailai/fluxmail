@@ -70,6 +70,18 @@ jobs:
         with:
           filter: blob:none
 
+      # Shards balance their files by the file times main recorded last before this run was created,
+      # so every shard, and every re-run of one, splits the files the same way. The lookup runs in the
+      # background while the workspace is set up.
+      - name: Look up main's test times
+        run: |
+          (
+            bash scripts/ci/timings-key.sh > "$RUNNER_TEMP/timings-key" 2> "$RUNNER_TEMP/timings-key.log"
+            echo $? > "$RUNNER_TEMP/timings-key.status"
+          ) &
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       # Every shard has its own GreenMail, so no two shards share a mailbox. It starts in the
       # background while the dependencies install and the packages build.
       - name: Start GreenMail
@@ -80,13 +92,19 @@ jobs:
       - name: Set up the workspace
         uses: ./.github/actions/setup
 
-      # Shards balance their files by the file times main recorded last before this run was created,
-      # so every shard, and every re-run of one, splits the files the same way.
       - name: Find main's test times
         id: timings
-        run: echo "key=$(bash scripts/ci/timings-key.sh)" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 100); do
+            [[ -f "$RUNNER_TEMP/timings-key.status" ]] && break
+            sleep 0.3
+          done
+          cat "$RUNNER_TEMP/timings-key.log"
+          if [[ "$(cat "$RUNNER_TEMP/timings-key.status" 2> /dev/null)" != 0 ]]; then
+            echo "::error::Could not look up main's test times."
+            exit 1
+          fi
+          echo "key=$(cat "$RUNNER_TEMP/timings-key")" >> "$GITHUB_OUTPUT"
 
       - name: Restore main's test times
         if: steps.timings.outputs.key != ''
@@ -176,13 +194,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every check and test to pass
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
-
       - name: Check out the shard check
         uses: actions/checkout@v7
         with:
@@ -191,18 +202,30 @@ jobs:
           filter: blob:none
 
       - name: Download the shard reports
+        if: ${{ !cancelled() }}
         uses: actions/download-artifact@v8
         with:
           pattern: test-shard-*
           path: .context/test-shards
 
       - name: Require the shards to have run every test file once
+        id: verify
+        if: ${{ !cancelled() }}
         run: node scripts/ci/verify-shards.mjs .context/test-shards --timings .context/test-timings.json
 
-      # Later runs balance their shards by these durations.
+      # Later runs balance their shards by these durations. They are saved whenever every file ran,
+      # even when a job went over its budget or a test failed, so the next run can rebalance.
       - name: Save test times
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@v6
         with:
           key: test-timings-${{ github.sha }}
           path: .context/test-timings.json
+
+      - name: Require every check and test to pass
+        if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
