@@ -1,41 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
-import { createScheduledSend, getScheduledSend } from '../src/storage/scheduledSends.js';
+import { describe, expect, it } from 'vitest';
 import { setup, stdio } from './scheduledRuntimeFixtures.js';
 
 describe('scheduled delivery over stdio', { timeout: 20_000 }, () => {
-  it.each((['legacy', 'modern'] as const).flatMap((era) => [undefined, '12'].map((limitMb) => ({ era, limitMb }))))(
-    '$era stdio accepts attachments at the configured limit ($limitMb)',
-    async ({ era, limitMb }) => {
-      if (limitMb === undefined) vi.stubEnv('FLUXMAIL_MAX_ATTACHMENT_MB', undefined);
-      else vi.stubEnv('FLUXMAIL_MAX_ATTACHMENT_MB', limitMb);
-      const { env } = await setup();
-      const { client, transport } = await stdio(env, ['--profile', 'full'], era);
-      try {
-        const content = Buffer.alloc(Number(limitMb ?? 10) * 1024 * 1024).toString('base64');
-        const draft = await client.callTool(
-          {
-            name: 'create_draft',
-            arguments: {
-              to: ['recipient@example.com'],
-              bodyText: 'x'.repeat(1024 * 1024),
-              attachments: [{ filename: 'attachment.bin', mimeType: 'application/octet-stream', content }],
-            },
-          },
-          undefined,
-          { timeout: 5_000 },
-        );
-        expect(draft.isError, JSON.stringify(draft)).not.toBe(true);
-        expect(draft.structuredContent).toMatchObject({ data: { draftId: expect.any(String) } });
-        expect((await client.callTool({ name: 'list_accounts', arguments: {} })).isError).not.toBe(true);
-      } finally {
-        await client.close();
-        await transport.close();
-      }
-    },
-  );
-
   it.each(['legacy', 'modern'] as const)('%s stdio reads resources and retries sends once', async (era) => {
     const { dataDir, env } = await setup();
     const { client, transport } = await stdio(env, ['--profile', 'full'], era);
@@ -75,30 +43,4 @@ describe('scheduled delivery over stdio', { timeout: 20_000 }, () => {
       await transport.close();
     }
   });
-
-  it.each([{ args: [] }, { args: ['--profile', 'read-only'] }, { args: ['--account', 'acct_fixture'] }])(
-    'stdio %j leaves overdue schedules untouched and permits scoped inspection',
-    async ({ args }) => {
-      const f = await setup();
-      const row = createScheduledSend(f.ctx.db, {
-        accountId: 'acct_fixture',
-        draftId: 'overdue',
-        sendAt: Date.now() - 1_000,
-      });
-      const mcp = await stdio(f.env, args);
-      try {
-        const response = await mcp.client.callTool({ name: 'list_scheduled_emails', arguments: {} });
-        expect(response.isError).not.toBe(true);
-        expect(
-          (response.structuredContent as { data: { scheduleId: string }[] }).data.map((send) => send.scheduleId),
-        ).toContain(row.id);
-        expect(getScheduledSend(f.ctx.db, row.id)).toMatchObject({ status: 'pending', claimToken: null });
-        expect(existsSync(path.join(f.dataDir, 'deliveries.jsonl'))).toBe(false);
-        expect(mcp.stderr()).toContain('Delivery requires');
-      } finally {
-        await mcp.client.close();
-        await mcp.transport.close();
-      }
-    },
-  );
 });

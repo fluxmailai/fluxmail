@@ -12,57 +12,34 @@ on:
 permissions:
   contents: read
 
+# A new commit on a pull request cancels the run for the one before. Every push to main and every
+# merge queue entry gets its own group, so those runs always finish and run the full suite.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
-    name: Lint and check generated files
+    name: Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
         with:
-          node-version: 22
-          cache: pnpm
+          filter: blob:none
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Set up the workspace
+        uses: ./.github/actions/setup
+        with:
+          save-cache: true
 
-      - name: Check Claude Code plugin
-        run: pnpm plugin:check
+      # Runs every check and reports every failure, not just the first.
+      - name: Build, lint, format, typecheck and check generated files
+        run: node scripts/ci/checks.mjs
 
-      - name: Check formatting
-        run: pnpm format:check
-
-      - name: Build
-        run: pnpm build
-
-      # The type-aware rules read the other packages' types from their build output.
-      - name: Lint
-        run: pnpm lint
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Check shared MCP tool contract
-        run: pnpm contract:check
-
-      - name: Check public docs
-        run: pnpm docs:check
-
-  # The suites run on separate runners at the same time. The server's
-  # integration project holds the files named *E2E.test.ts and
-  # *Integration.test.ts (see vitest.config.ts).
+  # The suites run on separate runners at the same time. The server's integration project holds the
+  # files named *E2E.test.ts and *Integration.test.ts (see vitest.config.ts).
   test:
     name: Test (${{ matrix.part }})
     runs-on: ubuntu-latest
@@ -73,54 +50,72 @@ jobs:
         include:
           - part: packages
             greenmail: true
-            command: pnpm exec vitest run --project core --project provider-gmail --project provider-imap --project provider-outlook --project scripts
+            projects: --project core --project provider-gmail --project provider-imap --project provider-outlook --project scripts
           - part: server unit
             greenmail: false
-            command: pnpm exec vitest run --project server-unit
+            projects: --project server-unit
           - part: server integration
             greenmail: true
-            command: pnpm exec vitest run --project server-integration
-
+            projects: --project server-integration
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
         with:
-          node-version: 22
-          cache: pnpm
+          filter: blob:none
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      # GreenMail starts in the background while the dependencies install and the packages build.
+      - name: Start GreenMail
+        if: matrix.greenmail
+        uses: ./.github/actions/greenmail
+        with:
+          wait: false
+
+      - name: Set up the workspace
+        uses: ./.github/actions/setup
 
       # Tests import the built packages and run the built CLI.
       - name: Build
         run: pnpm build
 
-      - name: Start GreenMail
+      - name: Wait for GreenMail
         if: matrix.greenmail
-        uses: ./.github/actions/greenmail
+        run: bash .github/actions/greenmail/wait.sh
 
       - name: Test
-        run: ${{ matrix.command }}
+        run: vitest run ${{ matrix.projects }}
         env:
           GREENMAIL_HOST: ${{ matrix.greenmail && '127.0.0.1' || '' }}
           NODE_TLS_REJECT_UNAUTHORIZED: 0
 
-  # The ruleset requires a check named "Build and test". This job reports it, and
-  # fails unless every check, test and the Docker build passed. It also runs when a run is
-  # cancelled, because GitHub counts a skipped required check as passing.
+  docker:
+    name: Build Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          filter: blob:none
+
+      # The release builds this image only after the npm packages are published, so a broken
+      # Dockerfile is caught here. It builds without a layer cache: restoring and saving the
+      # dependency layer through the GitHub Actions cache took about 50 seconds, and installing the
+      # dependencies takes about 7.
+      - name: Build image
+        run: docker build --tag fluxmail-ci .
+
+      - name: Run the CLI in the image
+        run: docker run --rm fluxmail-ci --version
+
+  # The ruleset requires a check named "Build and test". This job reports it, and fails unless every
+  # check, test and the Docker build passed. It also runs when a run is cancelled, because GitHub
+  # counts a skipped required check as passing.
   result:
     name: Build and test
     needs: [checks, test, docker]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
-
     steps:
       - name: Require every check and test to pass
         env:
@@ -128,19 +123,3 @@ jobs:
         run: |
           jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
           jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
-
-  docker:
-    name: Build Docker image
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      # The release builds this image only after the npm packages are published, so a broken Dockerfile is caught here.
-      - name: Build image
-        run: docker build --tag fluxmail-ci .
-
-      - name: Run the CLI in the image
-        run: docker run --rm fluxmail-ci --version
