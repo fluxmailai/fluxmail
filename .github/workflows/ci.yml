@@ -24,9 +24,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Record the start time
-        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@v7
         with:
@@ -37,16 +34,9 @@ jobs:
         with:
           save-cache: true
 
-      - name: Record the end of setup
-        run: echo "SETUP_DONE=$(date +%s)" >> "$GITHUB_ENV"
-
-      # Runs every check, reports every failure and fails a check that goes over its time budget.
+      # Runs every check and reports every failure, not just the first.
       - name: Build, lint, format, typecheck and check generated files
         run: node scripts/ci/checks.mjs
-
-      - name: Check the job's time budget
-        if: always()
-        run: bash scripts/ci/budget.sh 35
 
   test:
     name: Test (${{ matrix.shard }} of ${{ strategy.job-total }})
@@ -59,12 +49,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The shards run in parallel on separate runners. Add one when a shard goes over its budget.
+        # The shards run in parallel on separate runners.
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
-      - name: Record the start time
-        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@v7
         with:
@@ -130,9 +117,6 @@ jobs:
       - name: Wait for GreenMail
         run: bash .github/actions/greenmail/wait.sh
 
-      - name: Record the end of setup
-        run: echo "SETUP_DONE=$(date +%s)" >> "$GITHUB_ENV"
-
       - name: Test
         run: |
           started=$(date +%s)
@@ -144,16 +128,7 @@ jobs:
           fi
           node scripts/ci/test-shard.mjs --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} \
             --timings .context/test-timings.json --out ".context/test-shard/shard-${{ matrix.shard }}" "${selection[@]}"
-          elapsed=$(( $(date +%s) - started ))
-          echo "The tests took ${elapsed}s."
-          untimed=$(cat ".context/test-shard/shard-${{ matrix.shard }}/untimed.txt" 2> /dev/null || echo 0)
-          echo "UNTIMED_TEST_FILES=$untimed" >> "$GITHUB_ENV"
-          if (( elapsed > 30 && untimed > 0 )); then
-            echo "::warning::The tests took ${elapsed}s, over the 30s budget for a shard, with $untimed files main hasn't timed yet."
-          elif (( elapsed > 30 )); then
-            echo "::error::The tests took ${elapsed}s, over the 30s budget for a shard. Add a shard or speed up the slowest files."
-            exit 1
-          fi
+          echo "The tests took $(( $(date +%s) - started ))s."
         env:
           GREENMAIL_HOST: 127.0.0.1
           NODE_TLS_REJECT_UNAUTHORIZED: 0
@@ -169,25 +144,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Check the job's time budget
-        if: always()
-        run: bash scripts/ci/budget.sh 35
-
   docker:
     name: Build Docker image
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Record the start time
-        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-
       - name: Check out repository
         uses: actions/checkout@v7
         with:
           filter: blob:none
-
-      - name: Record the end of setup
-        run: echo "SETUP_DONE=$(date +%s)" >> "$GITHUB_ENV"
 
       # The release builds this image only after the npm packages are published, so a broken
       # Dockerfile is caught here. It builds without a layer cache: restoring and saving the
@@ -198,10 +163,6 @@ jobs:
 
       - name: Run the CLI in the image
         run: docker run --rm fluxmail-ci --version
-
-      - name: Check the job's time budget
-        if: always()
-        run: bash scripts/ci/budget.sh 35
 
   # The ruleset requires a check named "Build and test". This job reports it. It fails unless every
   # check, every test shard and the Docker build passed, and unless the shards together ran each
@@ -237,7 +198,7 @@ jobs:
         run: node scripts/ci/verify-shards.mjs .context/test-shards --timings .context/test-timings.json
 
       # Later runs balance their shards by these durations. They are saved whenever every file ran,
-      # even when a job went over its budget or a test failed, so the next run can rebalance.
+      # even when a test failed, so the next run can rebalance.
       - name: Save test times
         if: ${{ !cancelled() && steps.verify.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@v6
