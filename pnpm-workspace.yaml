@@ -5,7 +5,8 @@ packages:
 strictPeerDependencies: true
 allowBuilds:
   better-sqlite3: false
-  # Links the bun binary from its platform package in the lockfile.
+  # Links the bun binary from its platform package in the lockfile. bun is optional, so an install
+  # still succeeds on a platform bun doesn't support, such as 32-bit ARM.
   bun: true
   esbuild: true
 # Keep Renovate's minimumReleaseAge at least this long. To ship an urgent fix

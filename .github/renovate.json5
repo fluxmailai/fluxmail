@@ -75,6 +75,13 @@
       groupSlug: 'nodemailer',
     },
     {
+      // bun is pinned to a canary build because bun lint and bun test --isolate=modules exist only
+      // there. A canary can change formatting or lint results, so it gets its own pull request.
+      matchPackageNames: ['bun'],
+      groupName: null,
+      groupSlug: null,
+    },
+    {
       // These can change the shared MCP tool contract.
       matchPackageNames: ['@modelcontextprotocol/**'],
       groupName: 'MCP SDK',

@@ -35,7 +35,7 @@ export async function listServerTools(
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-/** Formats generated source the way `pnpm format` would format the file it's written to. */
+/** Formats generated source the way `pnpm format` (bun fmt) would format the file it's written to. */
 export function formatSource(file: string, source: string): string {
   return execFileSync(path.join(ROOT, 'node_modules/.bin/bun'), ['fmt', '--no-script', `--stdin-filepath=${file}`], {
     cwd: ROOT,

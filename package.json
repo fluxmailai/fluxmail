@@ -41,11 +41,13 @@
     "@anthropic-ai/mcpb": "2.1.2",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/node": "^26.6.11",
-    "bun": "1.4.5-canary.20261208.1",
     "commander": "^15.1.0",
     "oxlint": "^1.96.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "optionalDependencies": {
+    "bun": "1.4.5-canary.20261208.1"
   }
 }
