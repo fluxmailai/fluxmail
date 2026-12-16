@@ -13,6 +13,9 @@ repo="${GITHUB_REPOSITORY:?}"
 run="${GITHUB_RUN_ID:?}"
 # Whole seconds, so an entry saved in the same second as the run was created never counts.
 created=$(gh api "repos/$repo/actions/runs/$run" --jq '.created_at | sub("\\.[0-9]+"; "") | fromdate')
-gh api "repos/$repo/actions/caches?key=test-timings-&ref=refs/heads/main&sort=created_at&direction=desc&per_page=100" |
-  jq --raw-output --argjson created "$created" \
-    '[.actions_caches[] | select((.created_at | sub("\\.[0-9]+"; "") | fromdate) < $created)][0].key // empty'
+# Every page, so a re-run long after the run was created still finds the entry its other shards used,
+# however many newer entries main has saved since.
+keys=$(gh api --paginate \
+  "repos/$repo/actions/caches?key=test-timings-&ref=refs/heads/main&sort=created_at&direction=desc&per_page=100" \
+  --jq ".actions_caches[] | select((.created_at | sub(\"\\\\.[0-9]+\"; \"\") | fromdate) < $created) | .key")
+printf '%s\n' "$keys" | sed -n '1p'
