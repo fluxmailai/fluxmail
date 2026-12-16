@@ -9,10 +9,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-java@v6
-      with:
-        distribution: temurin
-        java-version: '25'
     # Maven Central rate limits runner downloads. The checksum below still
     # verifies a restored jar.
     - uses: actions/cache@v6
@@ -36,7 +32,18 @@ runs:
         users=$(printf '%s@localhost,' $accounts | sed 's/,$//')
         # GreenMail creates users only after every service starts within the
         # startup timeout. A slow service leaves the ports open without users.
-        java -Djava.net.preferIPv4Stack=true \
+        # GitHub's runner images come with Java 25, so this skips downloading actions/setup-java, which
+        # took about a second, to find the same Java. Renovate can't see this version, so update it here
+        # by hand.
+        case "$RUNNER_ARCH" in
+          X64) java_home="${JAVA_HOME_25_X64:-}" ;;
+          ARM64) java_home="${JAVA_HOME_25_arm64:-}" ;;
+        esac
+        if [[ -z "${java_home:-}" ]]; then
+          echo "::error::The $RUNNER_ARCH runner image has no Java 25. Add actions/setup-java back."
+          exit 1
+        fi
+        "$java_home/bin/java" -Djava.net.preferIPv4Stack=true \
           -Dgreenmail.setup.test.all \
           -Dgreenmail.hostname=127.0.0.1 \
           -Dgreenmail.startup.timeout=30000 \
