@@ -112,8 +112,14 @@ jobs:
       # Dockerfile is caught here. It builds without a layer cache: restoring and saving the
       # dependency layer through the GitHub Actions cache took about 50 seconds, and installing the
       # dependencies takes about 7.
+      # The runner can carry a stored Docker Hub login. When that login stops working, Docker Hub
+      # refuses every pull with "incorrect username or password", even for public images. Logging
+      # out makes the pulls anonymous. The first line names the stored logins, never their values.
       - name: Build image
-        run: docker build --tag fluxmail-ci .
+        run: |
+          jq -r '"Docker logins on the runner: " + ([(.auths // {} | keys[]), (.credHelpers // {} | keys[])] | join(", ")) + (if .credsStore then " (store: \(.credsStore))" else "" end)' ~/.docker/config.json 2>/dev/null || echo "No Docker config on the runner"
+          docker logout
+          docker build --tag fluxmail-ci .
 
       - name: Run the CLI in the image
         run: docker run --rm fluxmail-ci --version
