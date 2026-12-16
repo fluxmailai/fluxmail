@@ -858,7 +858,7 @@ describe.skipIf(!host)('GreenMail large folder search', () => {
     }
   }, 60_000);
 
-  // Last, because it adds a message to the folder.
+  // The tests run in a random order, so this one removes the message it adds.
   it('finds mail delivered after the connection opened the folder', async () => {
     const provider = makeProvider(new MemoryStore());
     const newest = () =>
@@ -872,6 +872,12 @@ describe.skipIf(!host)('GreenMail large folder search', () => {
       );
       expect((await newest()).items[0]?.subject).toBe('Bulk late');
     } finally {
+      const lock = await admin.getMailboxLock(folder);
+      try {
+        await admin.messageDelete({ header: { 'message-id': 'bulk-late@localhost' } });
+      } finally {
+        lock.release();
+      }
       await admin.logout();
       await provider.close();
     }

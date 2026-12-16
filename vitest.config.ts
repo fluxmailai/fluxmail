@@ -17,7 +17,9 @@ export default defineConfig({
     // Files and the tests in them run in a random order, so a test that only passes after another
     // one fails. Rerun a failure with the seed printed at the start: --sequence.seed=<seed>.
     sequence: { shuffle: true },
-    // Undo spies, stubbed globals and stubbed environment variables after every test.
+    // Each file runs in a new process, so nothing one file changes reaches the next. Within a file,
+    // spies, stubbed globals and stubbed environment variables are undone before every test, which
+    // also undoes any made in beforeAll or at the top of the file.
     restoreMocks: true,
     unstubGlobals: true,
     unstubEnvs: true,
