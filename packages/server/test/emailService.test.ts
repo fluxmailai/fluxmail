@@ -2142,11 +2142,7 @@ describe('EmailService search pagination', () => {
     try {
       const search = service.listMessages(account.id, { text: 'private search' });
       let settled = false;
-      // oxlint-disable-next-line promise/prefer-catch -- then() with two callbacks keeps a throw in the first from reaching the second.
-      void search.then(
-        () => (settled = true),
-        () => (settled = true),
-      );
+      void search.then(() => (settled = true)).catch(() => (settled = true));
       const expected = expect(search).rejects.toMatchObject({
         code: 'provider_unavailable',
         data: { reason: 'search_timeout', exhausted: false },
