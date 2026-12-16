@@ -212,11 +212,9 @@ describe('Gmail delete retries', () => {
 
   async function settle(fn: () => Promise<unknown>): Promise<unknown> {
     vi.useFakeTimers();
-    // oxlint-disable-next-line promise/prefer-catch -- then() with two callbacks keeps a throw in the first from reaching the second.
-    const result = withDeleteRetry(fn).then(
-      () => 'deleted',
-      (error: unknown) => error,
-    );
+    const result = withDeleteRetry(fn)
+      .then(() => 'deleted')
+      .catch((error: unknown) => error);
     await vi.runAllTimersAsync();
     return result;
   }
