@@ -263,6 +263,7 @@ export function runOAuthCallbackFlow<T>(params: CallbackFlowParams<T>): Promise<
         settle(() => resolve(value));
         return { email };
       } catch (error) {
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- The caller gets the completion error unchanged.
         settle(() => reject(error));
         return { error };
       }

@@ -1,7 +1,7 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { eq } from 'drizzle-orm';
 import * as scheduledStorage from '../src/storage/scheduledSends.js';
 import { EmailError } from '@fluxmail/core';
@@ -13,7 +13,7 @@ import {
   getScheduledSend,
   listPending,
 } from '../src/storage/scheduledSends.js';
-import { SendScheduler } from '../src/scheduler/sendScheduler.js';
+import { SendScheduler, type ScheduledSender } from '../src/scheduler/sendScheduler.js';
 import { DeliveryCoordinator } from '../src/service/deliveryCoordinator.js';
 import type { Logger } from '../src/logging.js';
 
@@ -32,7 +32,7 @@ async function settle() {
 
 describe('SendScheduler', () => {
   let db: FluxmailDb;
-  let send: ReturnType<typeof vi.fn>;
+  let send: Mock<ScheduledSender['send']>;
   let enforceQuota: ReturnType<typeof vi.fn>;
   let scheduler: SendScheduler;
   let logWarn: ReturnType<typeof vi.fn>;
@@ -41,7 +41,7 @@ describe('SendScheduler', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     db = testDb();
-    send = vi.fn().mockResolvedValue({ id: 'sent_1', threadId: 'thread_1' });
+    send = vi.fn<ScheduledSender['send']>().mockResolvedValue({ id: 'sent_1', threadId: 'thread_1' });
     enforceQuota = vi.fn().mockReturnValue(undefined);
     logWarn = vi.fn();
     logger = {
@@ -70,7 +70,7 @@ describe('SendScheduler', () => {
   });
 
   it('restores and sends a pending row after the database is reopened', async () => {
-    scheduler.stop();
+    await scheduler.stop();
     const dbPath = path.join(mkdtempSync(path.join(tmpdir(), 'fluxmail-scheduler-restart-')), 'fluxmail.db');
     const first = openDb(dbPath);
     first
@@ -97,7 +97,7 @@ describe('SendScheduler', () => {
 
     expect(send).toHaveBeenCalledWith('acct_restart', { draftId: 'draft_restart' });
     expect(getScheduledSend(reopened, row.id)).toMatchObject({ status: 'sent', sentMessageId: 'sent_1' });
-    scheduler.stop();
+    await scheduler.stop();
     (reopened as unknown as { $client: { close(): void } }).$client.close();
   });
 
@@ -196,7 +196,7 @@ describe('SendScheduler', () => {
 
     release({ id: 'sent_1', threadId: 'thread_1' });
     await settle();
-    competingScheduler.stop();
+    await competingScheduler.stop();
   });
 
   it('marks permanent failures failed with a human-readable reason and stops retrying', async () => {

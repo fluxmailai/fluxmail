@@ -152,7 +152,9 @@ class AttemptTimeoutError extends Error {
 /** Settles with `promise`, or rejects with the signal's reason when it aborts first. */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Callers expect the signal's own abort reason.
     const onAbort = () => reject(signal.reason);
+    // oxlint-disable-next-line promise/catch-or-return -- then() passes every rejection to reject, so this chain can't reject.
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
@@ -184,6 +186,7 @@ function backoff(attempt: number, signal?: AbortSignal): Promise<void> {
     const onAbort = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Callers expect the signal's own abort reason.
       reject(signal?.reason);
     };
     const timer = setTimeout(() => {

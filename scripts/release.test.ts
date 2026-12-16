@@ -81,7 +81,7 @@ describe('release preflight', () => {
     const workflow = await readFile(path.join(repositoryRoot, '.github/workflows/publish-release.yml'), 'utf8');
     const job = (name: string) => {
       const start = workflow.indexOf(`\n  ${name}:\n`);
-      const end = workflow.slice(start + 1).search(/\n  [a-z-]+:\n/);
+      const end = workflow.slice(start + 1).search(/\n {2}[a-z-]+:\n/);
       return workflow.slice(start, end === -1 ? undefined : start + 1 + end);
     };
 

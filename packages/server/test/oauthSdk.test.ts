@@ -26,6 +26,7 @@ afterEach(() => {
 });
 
 async function startServer() {
+  // oxlint-disable-next-line prefer-const -- The server starts before the app exists, so the handler is assigned below.
   let handler: ((request: Request, env: unknown) => Response | Promise<Response>) | undefined;
   const server = serve({ fetch: (request, env) => handler!(request, env), port: 0, hostname: '127.0.0.1' });
   closers.push(() => server.close());

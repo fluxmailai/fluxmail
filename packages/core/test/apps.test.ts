@@ -164,6 +164,7 @@ describe('send confirmation HTML', () => {
   });
 
   it('has a script that parses and never writes markup', () => {
+    // oxlint-disable-next-line no-new-func, typescript/no-implied-eval -- Compiling the script, never running it, checks that it parses.
     expect(() => new Function(script)).not.toThrow();
     expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
     expect(script).toContain(`'${SEND_CONFIRMATION_RESULT_META_KEY}'`);
@@ -216,7 +217,7 @@ describe('sendConfirmationResultMeta', () => {
   });
 
   it('cuts long bodies without splitting a surrogate pair', () => {
-    const text = 'a'.repeat(SEND_CONFIRMATION_MAX_BODY_CHARS - 1) + '😀' + 'tail';
+    const text = `${'a'.repeat(SEND_CONFIRMATION_MAX_BODY_CHARS - 1)}😀tail`;
     const meta = sendConfirmationResultMeta({ idempotencyKey: 'k', body: { text, html: 'x' } });
     const body = meta[SEND_CONFIRMATION_RESULT_META_KEY]!.body;
     expect(body.textTruncated).toBe(true);

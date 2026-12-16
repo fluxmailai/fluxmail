@@ -14,6 +14,7 @@ import type { EmailAddress, Message, Thread } from './types.js';
  * direction marks and controls, which emoji and several scripts need. Removing the tag block turns a
  * subdivision flag emoji into a plain black flag.
  */
+// oxlint-disable-next-line no-misleading-character-class -- It matches combining marks, such as the combining grapheme joiner and variation selectors, one at a time on purpose.
 const INVISIBLE_CHARACTERS = /[­͏᠎​⁠-⁤﻿︀-︍\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]|(?<=[︀-️\u{E0100}-\u{E01EF}])[︎️]/gu;
 const NUMERIC_REFERENCE = /&#(?:x([\da-f]+)|(\d+));?/gi;
 const INVISIBLE_NAMED_REFERENCE =

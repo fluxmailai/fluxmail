@@ -118,7 +118,7 @@ describe.skipIf(!host)('IMAP account persistence integration', () => {
         flags: { draft: false, read: true },
       });
     } finally {
-      scheduler.stop();
+      await scheduler.stop();
       await (restored as typeof restored & { close(): Promise<void> }).close();
       closeDb(db);
     }

@@ -361,7 +361,7 @@ export abstract class ImapSearch extends ImapMessages {
               let stored: Map<number, ImapMessageLocation | null> | undefined;
               let batchEnd = 0;
               const previews: { message: Message; fetched: FetchMessageObject }[] = [];
-              candidates: for (let index = 0; index < uids.length; index++) {
+              candidateLoop: for (let index = 0; index < uids.length; index++) {
                 const uid = uids[index]!;
                 page?.signal?.throwIfAborted();
                 // A page reads at least one candidate, so a search that used up the
@@ -374,12 +374,12 @@ export abstract class ImapSearch extends ImapMessages {
                 ) {
                   nextCursor = resumeAt(uid);
                   incompleteReason = 'time_limit';
-                  break candidates;
+                  break candidateLoop;
                 }
                 if (inspectedCandidates >= 1_000) {
                   nextCursor = resumeAt(uid);
                   incompleteReason = 'scan_limit';
-                  break candidates;
+                  break candidateLoop;
                 }
                 if (index >= batchEnd) {
                   // Without local filters every fetched message joins the page, so fetch
@@ -427,7 +427,7 @@ export abstract class ImapSearch extends ImapMessages {
                 }
                 if (items.length === pageSize) {
                   nextCursor = resumeAt(uid);
-                  break candidates;
+                  break candidateLoop;
                 }
                 const message = await this.toMessage(client, path, uidValidity, fetched, {
                   snippet: page?.includeSnippet === true && perMessageReads,

@@ -71,9 +71,11 @@ export function untilAborted<T>(value: Promise<T>, signal: AbortSignal): Promise
   const promise = Promise.resolve(value);
   promise.catch(() => {});
   return new Promise<T>((resolve, reject) => {
+    // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Callers expect the signal's own abort reason.
     const abort = () => reject(signal.reason);
     if (signal.aborted) return abort();
     signal.addEventListener('abort', abort, { once: true });
+    // oxlint-disable-next-line promise/catch-or-return -- then() passes every rejection to reject, so this chain can't reject.
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 }

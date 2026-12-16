@@ -438,7 +438,7 @@ describe('MCP OAuth authorization', () => {
     const refreshed = await token(f.app, {
       grant_type: 'refresh_token',
       refresh_token: first.refresh_token,
-      client_id: (await listOAuthGrants(f.db))[0]!.clientId,
+      client_id: listOAuthGrants(f.db)[0]!.clientId,
     });
     expect(refreshed.status).toBe(200);
     const second = (await refreshed.json()) as { access_token: string; refresh_token: string };
@@ -448,7 +448,7 @@ describe('MCP OAuth authorization', () => {
     const replay = await token(f.app, {
       grant_type: 'refresh_token',
       refresh_token: first.refresh_token,
-      client_id: (await listOAuthGrants(f.db))[0]!.clientId,
+      client_id: listOAuthGrants(f.db)[0]!.clientId,
     });
     expect(replay.status).toBe(400);
     await expect(replay.json()).resolves.toMatchObject({ error: 'invalid_grant' });

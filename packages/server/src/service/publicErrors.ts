@@ -2,6 +2,7 @@ import { EmailError, FolderNameError, isEmailError, type ProviderFailure } from 
 
 /** Validation produced by Fluxmail from caller input, safe to return to that caller. */
 export class ClientInputError extends EmailError {
+  // oxlint-disable-next-line no-useless-constructor -- It narrows the codes this error accepts.
   constructor(code: 'invalid_request', message: string, data?: Record<string, unknown>) {
     super(code, message, data);
   }
@@ -20,6 +21,7 @@ export class ModifyRejectionError extends EmailError {
 
 /** Fixed support-service failures, with no remote response text or transport causes. */
 export class FeedbackError extends EmailError {
+  // oxlint-disable-next-line no-useless-constructor -- It narrows the codes this error accepts.
   constructor(
     code: 'invalid_request' | 'rate_limited' | 'provider_unavailable' | 'permission_denied',
     message: string,

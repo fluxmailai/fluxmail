@@ -912,7 +912,7 @@ export class GmailProvider implements EmailProvider {
         : undefined;
     let pendingIds = decodedToken?.pendingIds ?? [];
     let providerToken = decodedToken ? decodedToken.providerToken : page?.pageToken;
-    let remainingIds: string[] = [];
+    let remainingIds: string[];
     let timeLimited = false;
     const diagnostics: NonNullable<MessageSearchPage['diagnostics']> = [];
     do {
@@ -1617,6 +1617,7 @@ export class GmailProvider implements EmailProvider {
         ...({ duplex: 'half' } as RequestInit),
       });
     } catch (error) {
+      // oxlint-disable-next-line typescript/only-throw-error -- sourceError is whatever the file stream threw, rethrown as is.
       throw sourceError ?? toEmailError(error);
     }
     if (!uploaded.ok) throw toEmailError(await gmailHttpError(uploaded));

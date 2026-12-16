@@ -48,7 +48,7 @@ export async function ensureRuntime({
     lockSource = await readFile(path.join(root, 'runtime/package-lock.json'), 'utf8');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    throw new Error('The Fluxmail plugin is missing its dependency lockfile. Reinstall the plugin.');
+    throw new Error('The Fluxmail plugin is missing its dependency lockfile. Reinstall the plugin.', { cause: error });
   }
   const manifest = JSON.parse(packageSource);
   const lock = JSON.parse(lockSource);
