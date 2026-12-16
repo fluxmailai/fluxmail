@@ -216,13 +216,14 @@ jobs:
     timeout-minutes: 5
     steps:
       # The check is one file from the commit under test. Fetching it takes under a second, where a
-      # checkout took 2 to 4. A failed fetch fails the job.
+      # checkout took 2 to 4. Like checkout, curl tries again after a timeout or a 5xx reply from
+      # the API. A fetch that still fails fails the job.
       - name: Fetch the shard check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p scripts/ci
-          curl --fail --silent --show-error --location \
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 30 \
             --header "Authorization: Bearer $GH_TOKEN" \
             --header "Accept: application/vnd.github.raw+json" \
             --output scripts/ci/verify-shards.mjs \
