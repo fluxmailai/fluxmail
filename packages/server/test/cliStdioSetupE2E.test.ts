@@ -63,6 +63,7 @@ describe('CLI stdio process integration', { timeout: 15_000 }, () => {
         env,
         timeout: 10_000,
       },
+      // oxlint-disable-next-line promise/prefer-catch -- then() with two callbacks keeps a throw in the first from reaching the second.
     ).then(
       () => {
         throw new Error('Expected stdio startup to fail');

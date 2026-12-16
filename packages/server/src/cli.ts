@@ -1425,7 +1425,8 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
       const release = (context?: ReturnType<typeof createContext>) =>
         (released ??= context
           ? closeAppContext(context, [closeServer()])
-          : closeServer().then(
+          : // oxlint-disable-next-line promise/prefer-catch -- then() with two callbacks keeps a throw in the first from reaching the second.
+            closeServer().then(
               () => [],
               (error: unknown) => [error],
             ));
