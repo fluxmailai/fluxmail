@@ -7,7 +7,14 @@ import { ImapFlow } from 'imapflow';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const host = process.env.GREENMAIL_HOST;
+
+// Without GreenMail these tests skip, which is fine on a laptop. CI starts GreenMail, so a skip
+// there means the setup broke and the tests never ran.
+if (process.env.CI && !host)
+  throw new Error('GREENMAIL_HOST is not set, so CI would skip the GreenMail integration tests.');
 const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist/cli.js');
+if (process.env.CI && !existsSync(cliPath))
+  throw new Error(`${cliPath} is missing, so CI would skip the CLI integration tests.`);
 const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-cli-imap-'));
 const ownerEmail = 'cli-owner@example.com';
 
