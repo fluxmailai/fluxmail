@@ -22,7 +22,7 @@
 // - The tests in scripts/ run for any change, because they read the packages, the docs and each
 //   other.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -157,6 +157,17 @@ export function selectTests({ changed, testFiles, sources, packages }) {
 }
 
 /** Every code file the rules above look at, with its text. */
+/** The test files of the given vitest projects, or of every project, relative to the root and sorted. */
+export function listTestFiles(projects = [], root = ROOT) {
+  const output = execFileSync(
+    path.join(root, 'node_modules/.bin/vitest'),
+    ['list', '--filesOnly', '--json', ...projects.flatMap((project) => ['--project', project])],
+    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+  );
+  const files = JSON.parse(output).map((entry) => path.relative(root, entry.file));
+  return [...new Set(files)].toSorted((a, b) => a.localeCompare(b));
+}
+
 export function readSources(root = ROOT) {
   const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'packages', 'scripts'], {
     cwd: root,
@@ -194,10 +205,9 @@ export function changedSince(since, root = ROOT) {
   }
 }
 
-async function main() {
+function main() {
   const { values } = parseArgs({ options: { since: { type: 'string' } } });
   if (!values.since) throw new Error('Pass --since <commit>.');
-  const { listTestFiles } = await import('./run-tests.mjs');
   const result = selectTests({
     changed: changedSince(values.since),
     testFiles: listTestFiles(),
@@ -208,4 +218,5 @@ async function main() {
   else for (const file of result.selected) console.log(`${file}: ${result.reasons[file]}`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+// Compares real paths, so the script still runs when it's reached through a symlink.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();

@@ -8,26 +8,15 @@
 // <sha> or git can't tell what changed. When it runs a selection, it checks from vitest's report
 // that every selected file ran.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { changedSince, readPackages, readSources, selectTests } from './select-tests.mjs';
+import { changedSince, listTestFiles, readPackages, readSources, selectTests } from './select-tests.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const VITEST = path.join(ROOT, 'node_modules/.bin/vitest');
-
-/** The test files of the given vitest projects, or of every project, relative to the root and sorted. */
-export function listTestFiles(projects = [], root = ROOT) {
-  const output = execFileSync(
-    path.join(root, 'node_modules/.bin/vitest'),
-    ['list', '--filesOnly', '--json', ...projects.flatMap((project) => ['--project', project])],
-    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-  );
-  const files = JSON.parse(output).map((entry) => path.relative(root, entry.file));
-  return [...new Set(files)].toSorted((a, b) => a.localeCompare(b));
-}
 
 /**
  * The test files the changes since `since` can reach. When `since` isn't the expected base commit,
@@ -123,7 +112,16 @@ function main() {
   const report = path.join(mkdtempSync(path.join(os.tmpdir(), 'run-tests-')), 'vitest.json');
   const run = spawnSync(
     VITEST,
-    ['run', ...projectArgs, '--reporter=default', '--reporter=json', `--outputFile.json=${report}`, ...files],
+    [
+      'run',
+      ...projectArgs,
+      '--reporter=default',
+      // Naming reporters replaces vitest's defaults, which add annotations on GitHub Actions.
+      ...(process.env.GITHUB_ACTIONS === 'true' ? ['--reporter=github-actions'] : []),
+      '--reporter=json',
+      `--outputFile.json=${report}`,
+      ...files,
+    ],
     { cwd: ROOT, stdio: 'inherit' },
   );
   const problems = [];
@@ -137,4 +135,5 @@ function main() {
   process.exitCode = run.status === 0 && problems.length === 0 ? 0 : 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+// Compares real paths, so the script still runs when it's reached through a symlink.
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();
