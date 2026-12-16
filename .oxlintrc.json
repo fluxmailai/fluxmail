@@ -119,7 +119,6 @@
     "typescript/no-confusing-void-expression": "off",
     "typescript/no-deprecated": "off",
     "typescript/no-dynamic-delete": "off",
-    "typescript/no-explicit-any": "off",
     "typescript/no-invalid-void-type": "off",
     "typescript/no-misused-spread": "off",
     "typescript/no-non-null-assertion": "off",

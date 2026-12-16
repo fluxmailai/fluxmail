@@ -27,6 +27,7 @@ interface Run {
   code: number | undefined;
   stdout: string;
   stderr: string;
+  // oxlint-disable-next-line typescript/no-explicit-any -- Each test reads the fields of the command it ran.
   json: any;
   telemetry: Array<Record<string, unknown>>;
 }

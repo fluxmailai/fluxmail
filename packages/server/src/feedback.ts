@@ -11,7 +11,6 @@ const versionSchema = z
 const nonBlankText = z
   .string()
   .min(1)
-  // eslint-disable-next-line no-control-regex -- Feedback text must reject NUL while preserving other text.
   .regex(/^(?!\s*$)[^\0]+$/, 'Use nonblank text without NUL.');
 
 const feedbackDetailsShape = {

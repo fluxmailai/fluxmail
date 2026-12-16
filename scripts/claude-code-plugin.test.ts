@@ -14,6 +14,7 @@ import {
 } from './claude-code-plugin.mjs';
 import { repositoryRoot } from './release-config.mjs';
 
+// oxlint-disable-next-line typescript/no-explicit-any -- The tests read whichever plugin fields they check.
 type Marketplace = { name: string; plugins: Array<Record<string, any>> };
 
 const execute = promisify(execFile);
