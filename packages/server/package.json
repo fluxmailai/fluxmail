@@ -65,7 +65,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "bun check --no-script",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --config ../../vitest.config.ts --project server-unit --project server-integration",
     "dev": "tsc -p tsconfig.json --watch"
   },

@@ -33,6 +33,7 @@ export class RuntimeLifecycle {
           return;
         }
         this.deadline = setTimeout(() => this.force(signal), this.deadlineMs);
+        // oxlint-disable-next-line promise/prefer-catch -- then() with two callbacks keeps a throw in the first from reaching the second.
         void this.close().then(
           () => this.force(signal),
           () => this.force(signal),
