@@ -1,17 +1,18 @@
 // Shared setup for the scheduled delivery process tests. Importing this module
 // registers its cleanup hook in the importing test file.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
+import { eq } from 'drizzle-orm';
 import { afterEach, expect, vi } from 'vitest';
 import { setupInitialAdmin } from '../src/auth.js';
 import { createContext, type AppContext } from '../src/context.js';
 import { saveLocalInstance, saveSessionToken } from '../src/cliInstances.js';
-import { accounts } from '../src/storage/db.js';
+import { accounts, scheduledSends } from '../src/storage/db.js';
 import { createApiKey } from '../src/storage/apiKeys.js';
 import { getScheduledSend } from '../src/storage/scheduledSends.js';
 import { FULL_PERMISSION_POLICY } from '../src/permissions.js';
@@ -127,4 +128,68 @@ export async function schedule(client: Client, delayMs = 1_000) {
 
 export async function delivered(ctx: AppContext, id: string) {
   await vi.waitFor(() => expect(getScheduledSend(ctx.db, id)?.status).toBe('sent'), { timeout: 8_000, interval: 50 });
+}
+
+// The cases and body of the attachment limit test, which is split across files by limit.
+export const attachmentLimitCases = (['legacy', 'modern'] as const).flatMap((era) =>
+  [undefined, '12'].map((limitMb) => ({ era, limitMb })),
+);
+
+export async function acceptsAttachmentsAtLimit({ era, limitMb }: (typeof attachmentLimitCases)[number]) {
+  if (limitMb === undefined) vi.stubEnv('FLUXMAIL_MAX_ATTACHMENT_MB', undefined);
+  else vi.stubEnv('FLUXMAIL_MAX_ATTACHMENT_MB', limitMb);
+  const { env } = await setup();
+  const { client, transport } = await stdio(env, ['--profile', 'full'], era);
+  try {
+    const content = Buffer.alloc(Number(limitMb ?? 10) * 1024 * 1024).toString('base64');
+    const draft = await client.callTool(
+      {
+        name: 'create_draft',
+        arguments: {
+          to: ['recipient@example.com'],
+          bodyText: 'x'.repeat(1024 * 1024),
+          attachments: [{ filename: 'attachment.bin', mimeType: 'application/octet-stream', content }],
+        },
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+    expect(draft.isError, JSON.stringify(draft)).not.toBe(true);
+    expect(draft.structuredContent).toMatchObject({ data: { draftId: expect.any(String) } });
+    expect((await client.callTool({ name: 'list_accounts', arguments: {} })).isError).not.toBe(true);
+  } finally {
+    await client.close();
+    await transport.close();
+  }
+}
+
+// The body of the crash recovery test, which has one file per crash point.
+export async function recoversAfterCrash(crashPoint: string) {
+  const f = await setup();
+  const mcp = await stdio(f.env, ['--profile', 'full']);
+  let id: string;
+  try {
+    id = await schedule(mcp.client);
+  } finally {
+    await mcp.client.close();
+    await mcp.transport.close();
+  }
+  const crashed = launch(['scheduled', 'run'], { ...f.env, FLUXMAIL_FIXTURE_CRASH_POINT: crashPoint });
+  await vi.waitFor(() => expect(existsSync(path.join(f.dataDir, 'crash-point'))).toBe(true), { timeout: 8_000 });
+  expect(getScheduledSend(f.ctx.db, id!)?.status).toBe('sending');
+  const exited = new Promise<void>((resolve) => crashed.child.once('close', () => resolve()));
+  crashed.child.kill('SIGKILL');
+  await exited;
+  // Advance lease expiry without waiting five wall-clock minutes after the crash.
+  f.ctx.db
+    .update(scheduledSends)
+    .set({ claimUntil: Date.now() - 1 })
+    .where(eq(scheduledSends.id, id!))
+    .run();
+  const recovered = launch(['scheduled', 'run'], f.env);
+  await vi.waitFor(() => expect(recovered.stdout()).toContain('scheduled delivery running'), { timeout: 8_000 });
+  if (crashPoint === 'provider-pending') {
+    await vi.waitFor(() => expect(getScheduledSend(f.ctx.db, id!)?.status).toBe('uncertain'), { timeout: 8_000 });
+  } else await delivered(f.ctx, id!);
+  expect(readFileSync(path.join(f.dataDir, 'deliveries.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
 }
