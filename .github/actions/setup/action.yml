@@ -37,9 +37,7 @@ runs:
     - name: Install dependencies
       if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
-      run: |
-        echo "DEPENDENCY_CACHE=cold" >> "$GITHUB_ENV"
-        pnpm install --frozen-lockfile
+      run: pnpm install --frozen-lockfile
 
     - name: Save node_modules
       if: inputs.save-cache == 'true' && steps.restore.outputs.cache-hit != 'true'
