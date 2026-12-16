@@ -11,11 +11,12 @@
 // file durations it writes there are what main records for the next run to balance on.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { changedSince, readPackages, readSources, selectTests } from './select-tests.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const SLOW_FILE_MS = 20_000;
@@ -88,6 +89,50 @@ export function readReport(report) {
   return { reported: reported.toSorted((a, b) => a.localeCompare(b)), notRun };
 }
 
+/**
+ * The test files the changes since `since` can reach. When `since` isn't the expected base commit,
+ * or git can't tell what changed, every file runs.
+ */
+function selectSince(since, expectedBase, listed) {
+  let commit;
+  try {
+    commit = execFileSync('git', ['rev-parse', '--verify', `${since}^{commit}`], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch {
+    return { all: true, reason: `${since} is not a commit in this checkout` };
+  }
+  if (expectedBase && commit !== expectedBase) {
+    return {
+      all: true,
+      reason: `${since} is ${commit.slice(0, 12)}, not the base branch's ${expectedBase.slice(0, 12)}`,
+    };
+  }
+  return selectTests({
+    changed: changedSince(commit),
+    testFiles: listed,
+    sources: readSources(),
+    packages: readPackages(),
+  });
+}
+
+function writeSummary(selection, listed) {
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (!summary) return;
+  const lines = selection.all
+    ? [`Every test file runs: ${selection.reason}.`]
+    : [
+        `${selection.selected.length} of ${listed.length} test files can be reached from this pull request's changes. The merge queue runs all of them.`,
+        '',
+        '| Test file | Why it runs |',
+        '| --- | --- |',
+        ...selection.selected.map((file) => `| \`${file}\` | ${selection.reasons[file]} |`),
+      ];
+  appendFileSync(summary, `${lines.join('\n')}\n`);
+}
+
 // Times from a run of every file on CI, for when main hasn't recorded any, as in a new repository or
 // after the cache drops them. Every shard reads the same file, so they still agree.
 const SEED_TIMINGS = path.join(import.meta.dirname, 'test-timings-seed.json');
@@ -105,6 +150,8 @@ function main() {
       of: { type: 'string' },
       timings: { type: 'string' },
       out: { type: 'string' },
+      since: { type: 'string' },
+      'expect-base': { type: 'string' },
     },
   });
   const index = Number(values.shard) - 1;
@@ -115,7 +162,16 @@ function main() {
   const out = path.resolve(values.out ?? '.context/test-shard');
   mkdirSync(out, { recursive: true });
 
-  const files = listTestFiles();
+  const listed = listTestFiles();
+  // Pull requests pass --since to run only the files their changes can reach. Everything else runs
+  // every file.
+  const selection = values.since
+    ? selectSince(values.since, values['expect-base'], listed)
+    : { all: true, reason: 'this run tests every file' };
+  const files = selection.all ? listed : selection.selected;
+  if (selection.all) console.log(`Every test file runs: ${selection.reason}.`);
+  else console.log(`${files.length} of ${listed.length} test files can be reached from this pull request's changes.`);
+  if (index === 0) writeSummary(selection, listed);
   const timings = readTimings(values.timings);
   const shards = partition(files, timings, count);
   assertCovers(files, shards);
@@ -172,7 +228,7 @@ function main() {
     }
     writeFileSync(
       path.join(out, 'shard.json'),
-      `${JSON.stringify({ shard: index + 1, of: count, fingerprint: print, files, ran }, null, 2)}\n`,
+      `${JSON.stringify({ shard: index + 1, of: count, fingerprint: print, selection: selection.all ? 'all' : 'selected', listed, files, ran }, null, 2)}\n`,
     );
   }
   for (const problem of problems) console.error(`::error::${problem}`);

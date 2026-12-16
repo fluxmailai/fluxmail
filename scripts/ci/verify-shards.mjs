@@ -26,10 +26,19 @@ export function verify(reports) {
     if (report.fingerprint !== first.fingerprint) {
       problems.push(`Shard ${report.shard} computed a different partition from shard ${first.shard}.`);
     }
-    if (JSON.stringify(report.files) !== JSON.stringify(first.files)) {
+    if (JSON.stringify(report.listed) !== JSON.stringify(first.listed)) {
       problems.push(`Shard ${report.shard} found different test files from shard ${first.shard}.`);
     }
+    if (report.selection !== first.selection || JSON.stringify(report.files) !== JSON.stringify(first.files)) {
+      problems.push(`Shard ${report.shard} picked different test files to run from shard ${first.shard}.`);
+    }
   }
+  // A run without a selection must run every listed file. A selection can only leave files out.
+  if (first.selection === 'all' && JSON.stringify(first.files) !== JSON.stringify(first.listed)) {
+    problems.push('The shards were to run every test file but left some out.');
+  }
+  const outside = first.files.filter((file) => !first.listed.includes(file));
+  if (outside.length > 0) problems.push(`The shards picked files that are not tests: ${outside.join(', ')}.`);
   const runs = new Map();
   for (const report of reports) {
     for (const file of report.ran) runs.set(file, [...(runs.get(file) ?? []), report.shard]);
@@ -52,9 +61,14 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  const total = reports[0].files.length;
-  console.log(`${reports.length} shards ran all ${total} test files, each exactly once.`);
-  if (values.timings) {
+  const { selection, files, listed } = reports[0];
+  console.log(
+    selection === 'all'
+      ? `${reports.length} shards ran all ${files.length} test files, each exactly once.`
+      : `${reports.length} shards ran the ${files.length} of ${listed.length} test files this pull request's changes can reach, each exactly once.`,
+  );
+  // Only a full run times every file, so only a full run records times.
+  if (values.timings && selection === 'all') {
     const merged = {};
     for (const name of folders)
       Object.assign(merged, JSON.parse(readFileSync(path.join(dir, name, 'timings.json'), 'utf8')));

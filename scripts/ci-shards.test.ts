@@ -80,15 +80,36 @@ describe('shard reports', () => {
     shard,
     of: 2,
     fingerprint: 'f',
+    selection: 'all',
+    listed: files,
     files,
     ran,
     ...extra,
   });
+  const selected = (shard: number, ran: string[], extra = {}) =>
+    report(shard, ran, { selection: 'selected', files: ['a.test.ts', 'c.test.ts'], ...extra });
 
   it('pass when the shards ran every file once', () => {
     expect(verify([report(1, ['a.test.ts', 'b.test.ts']), report(2, ['c.test.ts', 'd.test.ts', 'e.test.ts'])])).toEqual(
       [],
     );
+  });
+
+  it('pass when the shards ran every selected file once', () => {
+    expect(verify([selected(1, ['a.test.ts']), selected(2, ['c.test.ts'])])).toEqual([]);
+  });
+
+  it('fail when a selected file did not run, a full run left files out, or the shards selected differently', () => {
+    expect(verify([selected(1, ['a.test.ts']), selected(2, [])])).toContain('No shard ran c.test.ts.');
+    expect(
+      verify([selected(1, ['a.test.ts'], { selection: 'all' }), selected(2, ['c.test.ts'], { selection: 'all' })]),
+    ).toContain('The shards were to run every test file but left some out.');
+    expect(verify([selected(1, ['a.test.ts']), report(2, ['c.test.ts'])])).toContain(
+      'Shard 2 picked different test files to run from shard 1.',
+    );
+    expect(
+      verify([selected(1, ['z.test.ts'], { files: ['z.test.ts'] }), selected(2, [], { files: ['z.test.ts'] })]),
+    ).toContain('The shards picked files that are not tests: z.test.ts.');
   });
 
   it('fail when a shard is missing, a file did not run or ran twice, or the shards disagree', () => {

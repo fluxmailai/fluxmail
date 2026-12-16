@@ -69,6 +69,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           filter: blob:none
+          # A pull request's merge commit and its first parent, the base branch, so the shards can
+          # see what the pull request changed.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       # Shards balance their files by the file times main recorded last before this run was created,
       # so every shard, and every re-run of one, splits the files the same way. The lookup runs in the
@@ -127,8 +130,14 @@ jobs:
       - name: Test
         run: |
           started=$(date +%s)
+          # A pull request runs only the test files its changes can reach (scripts/ci/select-tests.mjs).
+          # Pushes to main and the merge queue run every file.
+          selection=()
+          if [[ -n "$PULL_REQUEST_BASE" ]]; then
+            selection=(--since HEAD^1 --expect-base "$PULL_REQUEST_BASE")
+          fi
           node scripts/ci/test-shard.mjs --shard ${{ matrix.shard }} --of ${{ strategy.job-total }} \
-            --timings .context/test-timings.json --out ".context/test-shard/shard-${{ matrix.shard }}"
+            --timings .context/test-timings.json --out ".context/test-shard/shard-${{ matrix.shard }}" "${selection[@]}"
           elapsed=$(( $(date +%s) - started ))
           echo "The tests took ${elapsed}s."
           if (( elapsed > 30 )); then
@@ -138,6 +147,7 @@ jobs:
         env:
           GREENMAIL_HOST: 127.0.0.1
           NODE_TLS_REJECT_UNAUTHORIZED: 0
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
 
       - name: Upload the shard's report
         if: always()
