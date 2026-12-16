@@ -213,7 +213,7 @@ jobs:
           job_config="$RUNNER_TEMP/docker-config"
           mkdir -p "$job_config"
           if [[ -d "$runner_config/cli-plugins" ]]; then
-            ln -s "$runner_config/cli-plugins" "$job_config/cli-plugins"
+            ln -sfn "$runner_config/cli-plugins" "$job_config/cli-plugins"
           fi
           echo "DOCKER_CONFIG=$job_config" >> "$GITHUB_ENV"
 
