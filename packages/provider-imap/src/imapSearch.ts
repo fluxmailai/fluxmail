@@ -167,7 +167,12 @@ export abstract class ImapSearch extends ImapMessages {
       let settled = false;
       try {
         signal.throwIfAborted();
-        if (!kept) await imapStep('connect', () => untilAborted(client.connect(), signal));
+        if (!kept)
+          await imapStep(
+            'connect',
+            () => untilAborted(client.connect(), signal),
+            this.options.credentials.imap.security === 'tls',
+          );
         connected = true;
         signal.throwIfAborted();
         const result = await this.listMessagesWithClient(query, page, client);

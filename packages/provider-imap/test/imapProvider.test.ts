@@ -4849,3 +4849,62 @@ describe('ImapProvider folder renaming', () => {
     });
   });
 });
+
+describe('greeting timeouts', () => {
+  const greetingTimeout = () => Object.assign(new Error('Greeting never received'), { code: 'ETIMEDOUT' });
+  function providerWith(security: { imap: 'tls' | 'starttls'; smtp: 'tls' | 'starttls' }, failImap: boolean) {
+    const fake = {
+      usable: true,
+      connect: failImap
+        ? vi
+            .fn()
+            .mockRejectedValue(Object.assign(new Error('Failed to receive greeting'), { code: 'GREETING_TIMEOUT' }))
+        : vi.fn().mockResolvedValue(undefined),
+      close: vi.fn(),
+      on: vi.fn(),
+      list: vi.fn().mockResolvedValue([folder('INBOX'), folder('Sent')]),
+    };
+    const sendMail = vi.fn().mockRejectedValue(greetingTimeout());
+    const verify = vi.fn().mockRejectedValue(greetingTimeout());
+    return new ImapProvider({
+      accountId: 'a1',
+      email: 'me@example.com',
+      credentials: {
+        imap: { host: 'imap.example.com', port: 993, security: security.imap, user: 'me', password: 'secret' },
+        smtp: { host: 'smtp.example.com', port: 465, security: security.smtp, user: 'me', password: 'secret' },
+      },
+      store: new MemoryStore(),
+      imapFactory: () => fake as unknown as ImapFlow,
+      smtpFactory: () => ({ sendMail, verify }) as unknown as Transporter,
+    });
+  }
+  const send = (provider: ImapProvider) =>
+    provider.send({ to: [{ email: 'you@example.com' }], subject: 'Hello', body: { text: 'Body' } });
+
+  it.each([
+    ['tls', 'connection_timeout'],
+    ['starttls', 'tls_mismatch'],
+  ] as const)('reports an SMTP greeting timeout on a %s send as %s', async (smtp, reason) => {
+    await expect(send(providerWith({ imap: 'tls', smtp }, false))).rejects.toMatchObject({
+      failure: { phase: 'smtp', reason },
+    });
+  });
+
+  it.each([
+    ['tls', 'connection_timeout'],
+    ['starttls', 'tls_mismatch'],
+  ] as const)('reports an SMTP greeting timeout in a %s connection test as %s', async (smtp, reason) => {
+    await expect(providerWith({ imap: 'tls', smtp }, false).testConnection()).rejects.toMatchObject({
+      failure: { phase: 'smtp', reason },
+    });
+  });
+
+  it.each([
+    ['tls', 'connection_timeout'],
+    ['starttls', 'tls_mismatch'],
+  ] as const)('reports an IMAP greeting timeout on a %s connection as %s', async (imap, reason) => {
+    await expect(providerWith({ imap, smtp: 'tls' }, true).listFolders()).rejects.toMatchObject({
+      failure: { phase: 'connect', reason },
+    });
+  });
+});
