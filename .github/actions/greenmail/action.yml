@@ -1,5 +1,11 @@
 name: Start GreenMail
 description: Run GreenMail for mail integration tests
+inputs:
+  wait:
+    description: >-
+      Wait until GreenMail accepts logins. Pass 'false' to start it in the background and run
+      .github/actions/greenmail/wait.sh before the tests instead.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -24,35 +30,22 @@ runs:
             https://repo.maven.apache.org/maven2/com/icegreen/greenmail-standalone/2.1.9/greenmail-standalone-2.1.9.jar
         fi
         echo "7eeb24bfea9c63dcdd53107b48918e9f9ef3711d4f30e1a0c9e32bbc46e69e5c  $jar" | sha256sum --check
-        users=(test1:pwd1 server:pwd2 cli:pwd3)
+        # Each test file that uses GreenMail signs in as its own user, so files running at the same
+        # time don't see each other's mail.
+        accounts='test1:pwd1 folders:pwd4 bulk:pwd5 server:pwd2 cli:pwd3'
+        users=$(printf '%s@localhost,' $accounts | sed 's/,$//')
         # GreenMail creates users only after every service starts within the
         # startup timeout. A slow service leaves the ports open without users.
         java -Djava.net.preferIPv4Stack=true \
           -Dgreenmail.setup.test.all \
           -Dgreenmail.hostname=127.0.0.1 \
           -Dgreenmail.startup.timeout=30000 \
-          -Dgreenmail.users="$(printf '%s@localhost,' "${users[@]}" | sed 's/,$//')" \
+          -Dgreenmail.users="$users" \
           -jar "$jar" > "$log" 2>&1 &
-        pid=$!
-        ready() {
-          (echo > /dev/tcp/127.0.0.1/3025) 2>/dev/null || return 1
-          (echo > /dev/tcp/127.0.0.1/3465) 2>/dev/null || return 1
-          for user in "${users[@]}"; do
-            curl --insecure --silent --max-time 5 --user "$user" --request NOOP \
-              imaps://127.0.0.1:3993/ > /dev/null || return 1
-          done
-        }
-        for ((attempt = 0; attempt < 60; attempt++)); do
-          if ! kill -0 "$pid" 2>/dev/null; then
-            cat "$log"
-            exit 1
-          fi
-          if ready; then
-            exit 0
-          fi
-          sleep 1
-        done
-        cat "$log"
-        echo 'GreenMail did not start within 60 seconds.' >&2
-        kill "$pid"
-        exit 1
+        echo "GREENMAIL_PID=$!" >> "$GITHUB_ENV"
+        echo "GREENMAIL_LOG=$log" >> "$GITHUB_ENV"
+        echo "GREENMAIL_ACCOUNTS=$accounts" >> "$GITHUB_ENV"
+    - name: Wait for GreenMail
+      if: inputs.wait == 'true'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/wait.sh"
