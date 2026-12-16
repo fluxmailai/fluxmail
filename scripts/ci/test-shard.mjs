@@ -19,6 +19,7 @@ import { parseArgs } from 'node:util';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const SLOW_FILE_MS = 20_000;
+const SLOW_NAME = /E2E|[Ii]ntegration/;
 
 /** Every test file vitest.config.ts includes, relative to the repository root and sorted. */
 export function listTestFiles(root = ROOT) {
@@ -39,9 +40,12 @@ export function listTestFiles(root = ROOT) {
  */
 export function partition(files, timings, count) {
   const known = files.map((file) => timings[file]).filter((ms) => Number.isFinite(ms) && ms >= 0);
-  const fallback = known.length > 0 ? known.toSorted((a, b) => a - b)[Math.floor(known.length / 2)] : 1_000;
+  const median = known.length > 0 ? known.toSorted((a, b) => a - b)[Math.floor(known.length / 2)] : 1_000;
+  // A file without a recorded time is guessed at the median, or ten times that for a file that
+  // starts mail servers or processes, which take seconds where most files take milliseconds.
+  const guess = (file) => (SLOW_NAME.test(file) ? median * 10 : median);
   const weighted = files
-    .map((file) => ({ file, ms: Number.isFinite(timings[file]) && timings[file] >= 0 ? timings[file] : fallback }))
+    .map((file) => ({ file, ms: Number.isFinite(timings[file]) && timings[file] >= 0 ? timings[file] : guess(file) }))
     .toSorted((a, b) => b.ms - a.ms || a.file.localeCompare(b.file));
   const shards = Array.from({ length: count }, () => ({ files: [], ms: 0 }));
   for (const { file, ms } of weighted) {

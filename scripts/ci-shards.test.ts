@@ -20,6 +20,14 @@ describe('test shard partition', () => {
     ]);
   });
 
+  it('guesses a higher time for end-to-end and integration files that have no recorded time', () => {
+    const slow = ['a.test.ts', 'b.test.ts', 'cliE2E.test.ts', 'imapIntegration.test.ts', 'c.test.ts', 'd.test.ts'];
+    expect(partition(slow, {}, 2).map((shard) => shard.files)).toEqual([
+      ['a.test.ts', 'c.test.ts', 'cliE2E.test.ts'],
+      ['b.test.ts', 'd.test.ts', 'imapIntegration.test.ts'],
+    ]);
+  });
+
   it('depends only on its inputs', () => {
     const timings = { 'a.test.ts': 1, 'b.test.ts': 1, 'c.test.ts': 1 };
     expect(fingerprint(files, partition(files, timings, 3))).toBe(

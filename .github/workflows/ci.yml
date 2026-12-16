@@ -148,23 +148,15 @@ jobs:
         with:
           filter: blob:none
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
       - name: Record the end of setup
         run: echo "SETUP_DONE=$(date +%s)" >> "$GITHUB_ENV"
 
       # The release builds this image only after the npm packages are published, so a broken
-      # Dockerfile is caught here. Layers come from the GitHub Actions cache, so a change that leaves
-      # the lockfile alone skips the dependency install.
+      # Dockerfile is caught here. It builds without a layer cache: restoring and saving the
+      # dependency layer through the GitHub Actions cache took about 50 seconds, and installing the
+      # dependencies takes about 7.
       - name: Build image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          load: true
-          tags: fluxmail-ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+        run: docker build --tag fluxmail-ci .
 
       - name: Run the CLI in the image
         run: docker run --rm fluxmail-ci --version
