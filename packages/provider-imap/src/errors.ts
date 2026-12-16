@@ -75,9 +75,10 @@ const TEMPORARY_LOGIN_CODES = new Set(['LIMIT', 'UNAVAILABLE']);
 
 /**
  * Map an ImapFlow or Nodemailer error to an EmailError. `phase` names the step
- * that failed. An EmailError keeps any failure detail it already has.
+ * that failed, and `secure` whether the connection used implicit TLS. An
+ * EmailError keeps any failure detail it already has.
  */
-export function mapImapError(error: unknown, phase?: FailurePhase): EmailError {
+export function mapImapError(error: unknown, phase?: FailurePhase, secure = false): EmailError {
   const base: ProviderFailure = { provider: 'imap', ...(phase ? { phase } : {}) };
   if (isEmailError(error)) {
     error.failure = { ...base, ...error.failure };
@@ -124,12 +125,20 @@ export function mapImapError(error: unknown, phase?: FailurePhase): EmailError {
   if (value?.code === 'EENVELOPE' || value?.code === 'EMESSAGE') {
     return new EmailError('invalid_request', message, undefined, failure);
   }
+  const greetingTimeout = value?.code === 'GREETING_TIMEOUT' || /greeting never received/i.test(original);
+  // A server that finished the TLS handshake speaks TLS on this port, so a
+  // greeting it doesn't send in time doesn't mean the security mode is wrong.
+  if (secure && greetingTimeout) {
+    return new EmailError(
+      'provider_unavailable',
+      `IMAP/SMTP operation failed: ${detail}. The server accepted the secure connection but didn't send its greeting in time. It may be busy, or it may not accept connections from this address.`,
+      undefined,
+      { ...failure, reason: 'connection_timeout' },
+    );
+  }
   // A TLS client on a plaintext port gets a malformed record. A plaintext client
   // on an implicit TLS port never sees the server greeting.
-  if (
-    value?.code === 'GREETING_TIMEOUT' ||
-    /wrong version number|packet length too long|greeting never received/i.test(original)
-  ) {
+  if (greetingTimeout || /wrong version number|packet length too long/i.test(original)) {
     return new EmailError(
       'provider_unavailable',
       `IMAP/SMTP operation failed: ${detail}. Check that the security mode matches the port: tls for implicit TLS ports such as 993 and 465, starttls for ports such as 143 and 587.`,
