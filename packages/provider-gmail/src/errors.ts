@@ -154,8 +154,11 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Callers expect the signal's own abort reason.
     const onAbort = () => reject(signal.reason);
-    // oxlint-disable-next-line promise/catch-or-return, promise/prefer-catch -- then() passes every rejection to reject, so this chain can't reject, and a throw in resolve can't reach reject.
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    // oxlint-disable-next-line promise/catch-or-return -- catch() passes every rejection to reject, so this chain can't reject.
+    promise
+      .then(resolve)
+      .catch(reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
     if (signal.aborted) onAbort();
     else signal.addEventListener('abort', onAbort, { once: true });
   });

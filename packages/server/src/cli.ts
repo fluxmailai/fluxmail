@@ -1425,11 +1425,9 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
       const release = (context?: ReturnType<typeof createContext>) =>
         (released ??= context
           ? closeAppContext(context, [closeServer()])
-          : // oxlint-disable-next-line promise/prefer-catch -- then() with two callbacks keeps a throw in the first from reaching the second.
-            closeServer().then(
-              () => [],
-              (error: unknown) => [error],
-            ));
+          : closeServer()
+              .then((): unknown[] => [])
+              .catch((error: unknown) => [error]));
       try {
         recordCliOperationProperties(program, {
           startup_data_dir_source: process.env.FLUXMAIL_DATA_DIR ? 'environment' : 'default',
