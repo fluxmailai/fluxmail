@@ -40,7 +40,7 @@ describe('test selection', () => {
       'packages/server/tsconfig.json',
       'vitest.config.ts',
       '.github/workflows/ci.yml',
-      'scripts/ci/test-shard.mjs',
+      'scripts/ci/run-tests.mjs',
       'test/fixtures/source.ts',
       'Dockerfile',
       'mcpb/manifest.template.json',

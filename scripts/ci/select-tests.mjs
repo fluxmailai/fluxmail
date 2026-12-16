@@ -197,7 +197,7 @@ export function changedSince(since, root = ROOT) {
 async function main() {
   const { values } = parseArgs({ options: { since: { type: 'string' } } });
   if (!values.since) throw new Error('Pass --since <commit>.');
-  const { listTestFiles } = await import('./test-shard.mjs');
+  const { listTestFiles } = await import('./run-tests.mjs');
   const result = selectTests({
     changed: changedSince(values.since),
     testFiles: listTestFiles(),
