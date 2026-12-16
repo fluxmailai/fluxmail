@@ -22,6 +22,8 @@ echo "The job took ${total}s of its ${budget}s budget."
 if (( total > budget )); then
   if [[ "${DEPENDENCY_CACHE:-}" == cold ]]; then
     echo "::warning::The job took ${total}s, over its ${budget}s budget, because it installed dependencies the cache didn't have."
+  elif (( ${UNTIMED_TEST_FILES:-0} > 0 )); then
+    echo "::warning::The job took ${total}s, over its ${budget}s budget, with ${UNTIMED_TEST_FILES} test files main hasn't timed yet. main records their times once they land."
   else
     echo "::error::The job took ${total}s, over its ${budget}s budget."
     exit 1

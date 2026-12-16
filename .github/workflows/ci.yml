@@ -76,8 +76,14 @@ jobs:
       - name: Look up main's test times
         run: |
           (
-            bash scripts/ci/timings-key.sh > "$RUNNER_TEMP/timings-key" 2> "$RUNNER_TEMP/timings-key.log"
-            echo $? > "$RUNNER_TEMP/timings-key.status"
+            if bash scripts/ci/timings-key.sh > "$RUNNER_TEMP/timings-key" 2> "$RUNNER_TEMP/timings-key.log"; then
+              status=0
+            else
+              status=$?
+            fi
+            # Written whole, so the step that waits for it never reads a half-written status.
+            echo "$status" > "$RUNNER_TEMP/timings-key.status.tmp"
+            mv "$RUNNER_TEMP/timings-key.status.tmp" "$RUNNER_TEMP/timings-key.status"
           ) &
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,7 +137,11 @@ jobs:
             --timings .context/test-timings.json --out ".context/test-shard/shard-${{ matrix.shard }}"
           elapsed=$(( $(date +%s) - started ))
           echo "The tests took ${elapsed}s."
-          if (( elapsed > 30 )); then
+          untimed=$(cat ".context/test-shard/shard-${{ matrix.shard }}/untimed.txt" 2> /dev/null || echo 0)
+          echo "UNTIMED_TEST_FILES=$untimed" >> "$GITHUB_ENV"
+          if (( elapsed > 30 && untimed > 0 )); then
+            echo "::warning::The tests took ${elapsed}s, over the 30s budget for a shard, with $untimed files main hasn't timed yet."
+          elif (( elapsed > 30 )); then
             echo "::error::The tests took ${elapsed}s, over the 30s budget for a shard. Add a shard or speed up the slowest files."
             exit 1
           fi
@@ -147,7 +157,7 @@ jobs:
           path: .context/test-shard/shard-${{ matrix.shard }}/*.json
           include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 7
 
       - name: Check the job's time budget
         if: always()
@@ -226,6 +236,9 @@ jobs:
         if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
+          COVERAGE: ${{ steps.verify.outcome }}
         run: |
           jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          echo "every test file ran: $COVERAGE"
           jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
+          [[ "$COVERAGE" == success ]]

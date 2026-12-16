@@ -122,6 +122,11 @@ function main() {
   const mine = shards[index].files;
   const print = fingerprint(files, shards);
   const timed = files.filter((file) => file in timings).length;
+  // Files without a recorded time, such as new ones, are guessed at the median, so the shard can run
+  // over its budget until main records them. CI only warns about the budget then.
+  const untimed = mine.filter((file) => !(file in timings));
+  writeFileSync(path.join(out, 'untimed.txt'), `${untimed.length}\n`);
+  if (untimed.length > 0) console.log(`No recorded time yet for: ${untimed.join(', ')}.`);
   console.log(
     `Shard ${index + 1} of ${count}: ${mine.length} of ${files.length} test files, about ${Math.round(shards[index].ms / 1000)}s of file time. ` +
       `${timed} files have a recorded time. Partition ${print.slice(0, 12)}.`,
