@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
-// CI starts GreenMail only for the files named *E2E.test.ts and *Integration.test.ts.
+// The server's files that start a mail server or the CLI. CI runs every project against GreenMail.
 const integration = ['packages/server/test/**/*E2E.test.ts', 'packages/server/test/**/*Integration.test.ts'];
 
 export default defineConfig({

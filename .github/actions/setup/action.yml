@@ -21,11 +21,14 @@ runs:
     # Pull requests and the merge queue read caches that main saved, so one that leaves the lockfile
     # alone gets node_modules without installing. A pull request that changes the lockfile saves its
     # own cache, which only its later runs can read.
+    # When the lockfile changed, main's newest node_modules is the starting point, so the install
+    # adds only what changed.
     - name: Restore node_modules
       id: restore
       uses: actions/cache/restore@v6
       with:
         key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'packages/*/package.json') }}
+        restore-keys: node-modules-${{ runner.os }}-${{ runner.arch }}-node22-
         path: |
           node_modules
           packages/*/node_modules
@@ -34,7 +37,9 @@ runs:
     - name: Install dependencies
       if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
-      run: pnpm install --frozen-lockfile
+      run: |
+        echo "DEPENDENCY_CACHE=cold" >> "$GITHUB_ENV"
+        pnpm install --frozen-lockfile
 
     - name: Save node_modules
       if: inputs.save-cache == 'true' && steps.restore.outputs.cache-hit != 'true'

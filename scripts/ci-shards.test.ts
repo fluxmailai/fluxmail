@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CHECKS, failures, runChecks } from './ci/checks.mjs';
+import { CHECKS, failures, overruns, runChecks } from './ci/checks.mjs';
+import { fileTime } from './ci/file-times-reporter.mjs';
 import { assertCovers, fingerprint, partition, readReport } from './ci/test-shard.mjs';
 import { repositoryRoot } from './release-config.mjs';
 import { verify } from './ci/verify-shards.mjs';
@@ -47,15 +48,29 @@ describe('vitest report', () => {
       endTime: 350,
       assertionResults: statuses.map((testStatus) => ({ status: testStatus })),
     });
-    const { durations, notRun } = readReport({
+    const { reported, notRun } = readReport({
       testResults: [
         file('a.test.ts', ['passed', 'skipped']),
         file('b.test.ts', ['skipped', 'skipped']),
         file('c.test.ts', [], 'failed'),
       ],
     });
-    expect(durations).toEqual({ 'a.test.ts': 250, 'b.test.ts': 250, 'c.test.ts': 250 });
+    expect(reported).toEqual(['a.test.ts', 'b.test.ts', 'c.test.ts']);
     expect(notRun).toEqual(['b.test.ts']);
+  });
+});
+
+describe('file times', () => {
+  it('count setup, imports, collection, hooks and tests', () => {
+    expect(
+      fileTime({
+        environmentSetupDuration: 1,
+        prepareDuration: 20,
+        collectDuration: 300,
+        setupDuration: 4,
+        duration: 5_000.4,
+      }),
+    ).toBe(5_325);
   });
 });
 
@@ -109,19 +124,21 @@ describe('CI checks', () => {
     expect(failures(results)).toEqual(['Build failed.']);
   });
 
-  it('lists every failure and every check over its budget', () => {
-    expect(
-      failures([
-        { name: 'Lint', status: 1, seconds: 0.4, budget: 1 },
-        { name: 'Format', status: 0, seconds: 0.2, budget: 1 },
-        { name: 'Typecheck', status: 0, seconds: 6.25, budget: 5 },
-        { name: 'Public docs', status: 2, seconds: 9, budget: 6 },
-      ]),
-    ).toEqual([
-      'Lint failed.',
+  it('lists every failure, and every check over its budget separately', () => {
+    const results = [
+      { name: 'Lint', status: 1, seconds: 0.4, budget: 1 },
+      { name: 'Format', status: 0, seconds: 0.2, budget: 1 },
+      { name: 'Typecheck', status: 0, seconds: 6.25, budget: 5 },
+      { name: 'Public docs', status: 2, seconds: 9, budget: 6 },
+    ];
+    expect(failures(results)).toEqual(['Lint failed.', 'Public docs failed.']);
+    expect(overruns(results)).toEqual([
       'Typecheck took 6.3s, over its 5s budget.',
-      'Public docs failed.',
       'Public docs took 9.0s, over its 6s budget.',
     ]);
+  });
+
+  it('keep their budgets within the job budget, less its setup', () => {
+    expect(CHECKS.reduce((total, check) => total + check.budget, 0)).toBeLessThanOrEqual(35 - 15);
   });
 });

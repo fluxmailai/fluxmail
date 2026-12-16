@@ -75,17 +75,17 @@ export function fingerprint(files, shards) {
     .digest('hex');
 }
 
-/** The files vitest reported, their durations, and any file it skipped or failed to run. */
+/** The files vitest's JSON report lists, and any of them whose tests were all skipped. */
 export function readReport(report) {
-  const durations = {};
+  const reported = [];
   const notRun = [];
   for (const result of report.testResults) {
     const file = path.relative(ROOT, result.name);
-    durations[file] = Math.max(0, Math.round(result.endTime - result.startTime));
+    reported.push(file);
     const ran = result.assertionResults.some((test) => test.status === 'passed' || test.status === 'failed');
     if (!ran && result.status !== 'failed') notRun.push(file);
   }
-  return { durations, notRun };
+  return { reported: reported.toSorted((a, b) => a.localeCompare(b)), notRun };
 }
 
 function readTimings(file) {
@@ -123,20 +123,37 @@ function main() {
   );
 
   const report = path.join(out, 'vitest.json');
+  const times = path.join(out, 'timings.json');
   const workers = String(os.availableParallelism());
-  const run = spawnSync(
-    path.join(ROOT, 'node_modules/.bin/vitest'),
-    ['run', `--maxWorkers=${workers}`, '--reporter=default', '--reporter=json', `--outputFile.json=${report}`, ...mine],
-    { cwd: ROOT, stdio: 'inherit' },
-  );
+  // With no files, vitest would run every file, so a shard with nothing to do doesn't start it.
+  if (mine.length === 0) {
+    writeFileSync(report, JSON.stringify({ testResults: [] }));
+    writeFileSync(times, '{}\n');
+  }
+  const run =
+    mine.length === 0
+      ? { status: 0 }
+      : spawnSync(
+          path.join(ROOT, 'node_modules/.bin/vitest'),
+          [
+            'run',
+            `--maxWorkers=${workers}`,
+            '--reporter=default',
+            '--reporter=json',
+            `--outputFile.json=${report}`,
+            `--reporter=${path.join(ROOT, 'scripts/ci/file-times-reporter.mjs')}`,
+            ...mine,
+          ],
+          { cwd: ROOT, stdio: 'inherit', env: { ...process.env, FILE_TIMES_OUTPUT: times } },
+        );
 
   const problems = [];
-  if (!existsSync(report)) problems.push('vitest wrote no report.');
+  if (!existsSync(report) || !existsSync(times)) problems.push('vitest wrote no report.');
   else {
-    const { durations, notRun } = readReport(JSON.parse(readFileSync(report, 'utf8')));
-    const ran = Object.keys(durations).toSorted();
+    const { reported: ran, notRun } = readReport(JSON.parse(readFileSync(report, 'utf8')));
+    const durations = JSON.parse(readFileSync(times, 'utf8'));
     const unexpected = ran.filter((file) => !mine.includes(file));
-    const absent = mine.filter((file) => !(file in durations));
+    const absent = mine.filter((file) => !ran.includes(file));
     if (absent.length > 0) problems.push(`vitest did not report ${absent.join(', ')}.`);
     if (unexpected.length > 0) problems.push(`vitest ran files outside this shard: ${unexpected.join(', ')}.`);
     if (notRun.length > 0) problems.push(`Every test was skipped in ${notRun.join(', ')}.`);
@@ -148,7 +165,6 @@ function main() {
           `::warning file=${file}::${file} took ${(ms / 1000).toFixed(1)}s. Split test files that take over 20s.`,
         );
     }
-    writeFileSync(path.join(out, 'timings.json'), `${JSON.stringify(durations, null, 2)}\n`);
     writeFileSync(
       path.join(out, 'shard.json'),
       `${JSON.stringify({ shard: index + 1, of: count, fingerprint: print, files, ran }, null, 2)}\n`,

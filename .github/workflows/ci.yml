@@ -52,6 +52,10 @@ jobs:
     name: Test (${{ matrix.shard }} of ${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Reads the list of saved test times.
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -76,14 +80,21 @@ jobs:
       - name: Set up the workspace
         uses: ./.github/actions/setup
 
-      # Shards balance their files by the durations main recorded for the commit this one builds on.
-      # Each shard reads the same entry or, when main has none, none at all, so they all compute the
-      # same partition.
-      - name: Restore test times from main
+      # Shards balance their files by the file times main recorded last before this run was created,
+      # so every shard, and every re-run of one, splits the files the same way.
+      - name: Find main's test times
+        id: timings
+        run: echo "key=$(bash scripts/ci/timings-key.sh)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Restore main's test times
+        if: steps.timings.outputs.key != ''
         uses: actions/cache/restore@v6
         with:
-          key: test-timings-${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          key: ${{ steps.timings.outputs.key }}
           path: .context/test-timings.json
+          fail-on-cache-miss: true
 
       # Tests import the built packages and run the built CLI.
       - name: Build

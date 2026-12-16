@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Runs the small CI checks one after another and reports every failure, not just the first.
-// A check also fails when it takes longer than its budget, so a slow check gets noticed.
+// A check that takes longer than its budget gets a warning. Its time depends on how busy the
+// runner is, so the budget that fails is the whole job's (scripts/ci/budget.sh).
 //
 //   node scripts/ci/checks.mjs
 //
@@ -12,16 +13,17 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 
-// Budgets are in seconds. The build runs first, because the type-aware lint rules, the typecheck
-// and the contract and docs checks read its output.
+// Budgets are in seconds and add up to less than the job's 35s, less its 15s of setup. The build
+// runs first, because the type-aware lint rules, the typecheck and the contract and docs checks read
+// its output.
 export const CHECKS = [
-  { name: 'Build', script: 'build', budget: 10 },
+  { name: 'Build', script: 'build', budget: 4 },
   { name: 'Lint', script: 'lint', budget: 1 },
   { name: 'Format', script: 'format:check', budget: 1 },
   { name: 'Typecheck', script: 'typecheck', budget: 5 },
-  { name: 'Claude Code plugin', script: 'plugin:check', budget: 3 },
-  { name: 'Shared MCP tool contract', script: 'contract:check', budget: 5 },
-  { name: 'Public docs', script: 'docs:check', budget: 6 },
+  { name: 'Claude Code plugin', script: 'plugin:check', budget: 1 },
+  { name: 'Shared MCP tool contract', script: 'contract:check', budget: 3 },
+  { name: 'Public docs', script: 'docs:check', budget: 4 },
 ];
 
 export function runChecks(checks, run) {
@@ -53,14 +55,13 @@ function runScript(scripts) {
 }
 
 export function failures(results) {
-  const found = [];
-  for (const result of results) {
-    if (result.status !== 0) found.push(`${result.name} failed.`);
-    if (result.seconds > result.budget) {
-      found.push(`${result.name} took ${result.seconds.toFixed(1)}s, over its ${result.budget}s budget.`);
-    }
-  }
-  return found;
+  return results.filter((result) => result.status !== 0).map((result) => `${result.name} failed.`);
+}
+
+export function overruns(results) {
+  return results
+    .filter((result) => result.seconds > result.budget)
+    .map((result) => `${result.name} took ${result.seconds.toFixed(1)}s, over its ${result.budget}s budget.`);
 }
 
 function main() {
@@ -72,6 +73,7 @@ function main() {
       `${ok ? 'ok  ' : 'FAIL'} ${result.name.padEnd(26)} ${result.seconds.toFixed(1).padStart(5)}s of ${result.budget}s`,
     );
   }
+  for (const overrun of overruns(results)) console.log(`::warning::${overrun}`);
   const found = failures(results);
   for (const failure of found) console.error(`::error::${failure}`);
   process.exitCode = found.length > 0 ? 1 : 0;
