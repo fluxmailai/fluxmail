@@ -8,7 +8,7 @@
 // file exactly once. A run that wasn't narrowed to a pull request's changes must have selected every
 // file. With --timings, a run of every file merges the shards' file durations into one file for later
 // runs to balance on.
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -56,7 +56,15 @@ function main() {
   const dir = positionals[0];
   if (!dir) throw new Error('Pass the directory that holds the shard reports.');
   const folders = readdirSync(dir).filter((name) => name.startsWith('test-shard-'));
-  const reports = folders.map((name) => JSON.parse(readFileSync(path.join(dir, name, 'shard.json'), 'utf8')));
+  // A shard that stopped before it could check its run uploads no shard.json. verify() then reports
+  // that shard as missing.
+  const reports = folders
+    .filter((name) => {
+      if (existsSync(path.join(dir, name, 'shard.json'))) return true;
+      console.error(`${name} has no shard.json, so it did not report the files it ran.`);
+      return false;
+    })
+    .map((name) => JSON.parse(readFileSync(path.join(dir, name, 'shard.json'), 'utf8')));
   const problems = verify(reports);
   for (const problem of problems) console.error(`::error::${problem}`);
   if (problems.length > 0) {

@@ -68,10 +68,9 @@ function main() {
   const { scripts } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const results = runChecks(CHECKS, runScript(scripts));
   for (const result of results) {
-    const ok = result.status === 0 && result.seconds <= result.budget;
-    console.log(
-      `${ok ? 'ok  ' : 'FAIL'} ${result.name.padEnd(26)} ${result.seconds.toFixed(1).padStart(5)}s of ${result.budget}s`,
-    );
+    // A check that failed is FAIL. One that passed but ran over its budget is SLOW, which only warns.
+    const label = result.status !== 0 ? 'FAIL' : result.seconds > result.budget ? 'SLOW' : 'ok  ';
+    console.log(`${label} ${result.name.padEnd(26)} ${result.seconds.toFixed(1).padStart(5)}s of ${result.budget}s`);
   }
   for (const overrun of overruns(results)) console.log(`::warning::${overrun}`);
   const found = failures(results);

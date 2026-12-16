@@ -186,6 +186,14 @@ describe('job budget', () => {
     expect(result.stdout).toMatch(/::error::The job took 4[01]s, over its 35s budget\./);
   });
 
+  it('only warns when the shard ran test files main has not timed yet', () => {
+    const result = budget({ JOB_STARTED: String(now() - 40), UNTIMED_TEST_FILES: '2' });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toMatch(
+      /::warning::The job took 4[01]s, over its 35s budget, with 2 test files main hasn't timed yet\./,
+    );
+  });
+
   it('only warns when the job installed dependencies the cache missed', () => {
     const result = budget({ JOB_STARTED: String(now() - 40), DEPENDENCY_CACHE: 'cold' });
     expect(result.status).toBe(0);
