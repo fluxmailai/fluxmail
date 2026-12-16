@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 # A new commit on a pull request cancels the run for the one before. Every push to main and every
-# merge queue entry gets its own group, so those runs always finish and main records its test times.
+# merge queue entry gets its own group, so those runs always finish and run the full suite.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
