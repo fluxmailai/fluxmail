@@ -1,8 +1,8 @@
 # Temporary: runs the release image job's Docker steps on hosted runners. Delete before merging.
 name: Release image dry run
 on:
-  pull_request:
-    paths: ['.github/workflows/release-image-dry-run.yml']
+  push:
+    branches: [churichard/release-docker-hub-anonymous]
 permissions:
   contents: read
   packages: read
