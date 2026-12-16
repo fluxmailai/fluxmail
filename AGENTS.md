@@ -98,6 +98,18 @@ Before reporting a change as finished, run it and confirm it works. Passing test
 - Verify against the demo mailbox or another synthetic mailbox. Never send mail from, or change, a real account to verify a change.
 - In the final report, say what you checked and how, link each capture, and list anything you couldn't verify and why, such as provider behavior that needs a real Gmail or Outlook account.
 
+# Test failures
+
+From 2026-12-16 through 2026-12-29, record every test failure you fix, in CI or locally, except in a test you're still writing. Do it in the pull request description, under a "Test failures" heading, with one line per failing test: the test file and name, the kind, and one sentence on what failed. There are three kinds:
+
+- Caught regression: the change broke something a user, an operator or another part of the system relies on, and you fixed the code.
+- Change detector: the behavior was still right and wasn't meant to change, yet the test failed, so you changed only the test. Examples are a test that compared internal calls, wording nobody depends on, or the order of unordered results.
+- Flaky: the test failed for a reason unrelated to the change, such as timing or another test's leftovers. Find and fix the cause. Never retry it or widen its timeout.
+
+A test that failed because your change was meant to alter the behavior it checks isn't a failure to log. Update it as part of the change.
+
+On 2026-12-30, gather these lines from the merged pull requests. A test file that failed at least twice, only ever as a change detector, gets deleted, and its pattern is added to this section as one to avoid. Otherwise only the tests that failed as change detectors are rewritten or removed. Flaky failures never count toward deleting a test. Never delete tests for authorization, privacy, migrations, concurrency, licensing and subscriptions, sending and scheduled sends, telemetry, the shared MCP tool contract, or the paths REVIEW.md marks for security review, whatever the log says.
+
 # Commit messages
 
 Use Conventional Commits for commit messages and PR titles: `type(scope): description`. The scope is optional. Use `feat` for features, `fix` for bug fixes, and `docs`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `style`, or `revert` as appropriate. Write a short, imperative description, such as `fix(cloud): handle Gmail timeouts`. Mark breaking changes with `!` before the colon, such as `feat(api)!: require a mailbox ID`.
