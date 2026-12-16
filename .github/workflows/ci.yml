@@ -112,14 +112,26 @@ jobs:
       # Dockerfile is caught here. It builds without a layer cache: restoring and saving the
       # dependency layer through the GitHub Actions cache took about 50 seconds, and installing the
       # dependencies takes about 7.
+      #
       # The runner can carry a stored Docker Hub login. When that login stops working, Docker Hub
-      # refuses every pull with "incorrect username or password", even for public images. Logging
-      # out makes the pulls anonymous. The first line names the stored logins, never their values.
+      # refuses every pull with "incorrect username or password", even for public images. Building
+      # with an empty Docker config makes the pulls anonymous, whatever stores the login. The config
+      # keeps the runner's CLI plugins, and DOCKER_BUILDKIT=1 fails the build if buildx is missing
+      # instead of falling back to the legacy builder. The first lines name the stored logins, never
+      # their values.
       - name: Build image
         run: |
-          jq -r '"Docker logins on the runner: " + ([(.auths // {} | keys[]), (.credHelpers // {} | keys[])] | join(", ")) + (if .credsStore then " (store: \(.credsStore))" else "" end)' ~/.docker/config.json 2>/dev/null || echo "No Docker config on the runner"
-          docker logout
-          docker build --tag fluxmail-ci .
+          runner_config="${DOCKER_CONFIG:-$HOME/.docker}"
+          if [[ -f "$runner_config/config.json" ]]; then
+            jq -r '"Docker logins on the runner: " + ([(.auths // {} | keys[]), (.credHelpers // {} | keys[])] | join(", ") | if . == "" then "none" else . end) + (if .credsStore then " (store: \(.credsStore))" else "" end)' "$runner_config/config.json" || echo "Could not read $runner_config/config.json"
+          else
+            echo "No Docker config on the runner"
+          fi
+          build_config="$(mktemp -d)"
+          if [[ -d "$runner_config/cli-plugins" ]]; then
+            ln -s "$runner_config/cli-plugins" "$build_config/cli-plugins"
+          fi
+          DOCKER_CONFIG="$build_config" DOCKER_BUILDKIT=1 docker build --tag fluxmail-ci .
 
       - name: Run the CLI in the image
         run: docker run --rm fluxmail-ci --version
