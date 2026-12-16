@@ -252,7 +252,7 @@ export abstract class ImapDelivery extends ImapThreads {
       });
       return info.messageId || `smtp_${randomBytes(9).toString('base64url')}`;
     } catch (error) {
-      throw mapImapError(error, 'smtp');
+      throw mapImapError(error, 'smtp', this.options.credentials.smtp.security === 'tls');
     }
   }
 
