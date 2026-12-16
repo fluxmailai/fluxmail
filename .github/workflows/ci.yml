@@ -215,12 +215,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check out the shard check
-        uses: actions/checkout@v7
-        with:
-          sparse-checkout: scripts/ci/verify-shards.mjs
-          sparse-checkout-cone-mode: false
-          filter: blob:none
+      # The check is one file from the commit under test. Fetching it takes under a second, where a
+      # checkout took 2 to 4. A failed fetch fails the job.
+      - name: Fetch the shard check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p scripts/ci
+          curl --fail --silent --show-error --location \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github.raw+json" \
+            --output scripts/ci/verify-shards.mjs \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci/verify-shards.mjs?ref=$GITHUB_SHA"
 
       - name: Download the shard reports
         if: ${{ !cancelled() }}
