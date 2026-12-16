@@ -183,6 +183,28 @@ describe('IMAP error mapping', () => {
     });
   });
 
+  it.each([
+    { code: 'ETIMEDOUT', message: 'Greeting never received' },
+    { code: 'GREETING_TIMEOUT', message: 'Failed to receive greeting from server in required time' },
+  ])('reports a greeting timeout on a TLS connection as a slow server (%s)', (input) => {
+    const error = mapImapError(input, 'smtp', true);
+    expect(error).toMatchObject({
+      code: 'provider_unavailable',
+      message: expect.stringContaining("didn't send its greeting in time. It may be busy"),
+      failure: { phase: 'smtp', reason: 'connection_timeout' },
+    });
+    expect(error.message).not.toContain('security mode');
+  });
+
+  it('still suggests the security mode for other TLS errors on a TLS connection', () => {
+    expect(
+      mapImapError({ code: 'ESOCKET', message: 'ssl3_get_record:wrong version number' }, 'smtp', true),
+    ).toMatchObject({
+      message: expect.stringContaining('Check that the security mode matches the port'),
+      failure: { reason: 'tls_mismatch' },
+    });
+  });
+
   it('preserves an existing EmailError', () => {
     const error = new EmailError('not_found', 'gone');
     expect(mapImapError(error)).toBe(error);

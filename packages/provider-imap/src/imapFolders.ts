@@ -328,7 +328,7 @@ export abstract class ImapFolders extends ImapConnection {
       this.smtp ??= this.buildSmtp();
       await this.smtp.verify();
     } catch (error) {
-      throw mapImapError(error, 'smtp');
+      throw mapImapError(error, 'smtp', this.options.credentials.smtp.security === 'tls');
     }
   }
 

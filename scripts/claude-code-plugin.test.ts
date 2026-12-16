@@ -21,6 +21,28 @@ const execute = promisify(execFile);
 const temporaryDirectories: string[] = [];
 const git = async (root: string, ...args: string[]) => (await execute('git', args, { cwd: root })).stdout.trim();
 
+// Reads several objects with one git process. Names that don't exist are left out of the map.
+async function readObjects(root: string, names: string[]) {
+  const running = execute('git', ['cat-file', '--batch'], { cwd: root, encoding: 'buffer' });
+  running.child.stdin!.end(names.map((name) => `${name}\n`).join(''));
+  const { stdout } = await running;
+  const objects = new Map<string, { sha: string; content: string }>();
+  let offset = 0;
+  for (const name of names) {
+    const end = stdout.indexOf('\n', offset);
+    const header = stdout.toString('utf8', offset, end);
+    const [sha, type, size] = header.split(' ');
+    offset = end + 1;
+    if (size === undefined) {
+      if (type !== 'missing') throw new Error(`git cat-file could not read ${name}: ${header}`);
+      continue;
+    }
+    objects.set(name, { sha, content: stdout.toString('utf8', offset, offset + Number(size)) });
+    offset += Number(size) + 1;
+  }
+  return objects;
+}
+
 async function fixture(version = '0.11.2') {
   const temporary = await mkdtemp(path.join(tmpdir(), 'fluxmail-plugin-test-'));
   temporaryDirectories.push(temporary);
@@ -302,38 +324,80 @@ describe('Claude Code plugin release automation', () => {
   it('publishes an ordinary commit, removes stale bundle files, and makes retries idempotent without changing the checkout', async () => {
     const { root, temporary } = await fixture();
     const remote = path.join(temporary, 'remote.git');
-    await execute('git', ['init', '--bare', remote]);
-    await git(root, 'init', '-b', 'main');
-    await git(root, 'config', 'user.name', 'Plugin test');
-    await git(root, 'config', 'user.email', 'plugin-test@example.com');
-    await git(root, 'add', '.');
-    await git(root, 'commit', '-m', 'Source');
-    const sourceSha = await git(root, 'rev-parse', 'HEAD');
-    await git(root, 'remote', 'add', 'origin', remote);
-    await git(root, 'checkout', '--orphan', 'claude-code-plugin');
-    await git(root, 'rm', '-r', '-f', '.');
-    await writeFile(path.join(root, 'obsolete.txt'), 'Old bundle');
-    await git(root, 'add', '.');
-    await git(root, 'commit', '-m', 'Previous bundle');
-    const previousSha = await git(root, 'rev-parse', 'HEAD');
-    await git(root, 'push', 'origin', 'claude-code-plugin');
-    await git(root, 'checkout', 'main');
+    const marks = path.join(temporary, 'remote-marks');
+    // Each git process is slow on a busy machine, so the setup starts as few as it can. The remote gets
+    // its previous bundle commit from one fast-import instead of a checkout, commit and push.
+    const seedRemote = async () => {
+      await execute('git', ['init', '--bare', remote]);
+      const message = 'Previous bundle';
+      const content = 'Old bundle';
+      const importing = execute('git', ['fast-import', '--quiet', `--export-marks=${marks}`], { cwd: remote });
+      importing.child.stdin!.end(
+        [
+          'commit refs/heads/claude-code-plugin',
+          'mark :1',
+          'committer Plugin test <plugin-test@example.com> 0 +0000',
+          `data ${Buffer.byteLength(message)}`,
+          message,
+          'M 100644 inline obsolete.txt',
+          `data ${Buffer.byteLength(content)}`,
+          content,
+          '',
+        ].join('\n'),
+      );
+      await importing;
+      return (await readFile(marks, 'utf8')).match(/^:1 ([0-9a-f]+)$/m)![1];
+    };
+    const commitSource = async () => {
+      await git(root, 'init', '-b', 'main');
+      await git(root, 'remote', 'add', 'origin', remote);
+      await git(root, 'add', '.');
+      await git(
+        root,
+        '-c',
+        'user.name=Plugin test',
+        '-c',
+        'user.email=plugin-test@example.com',
+        'commit',
+        '-m',
+        'Source',
+      );
+      return git(root, 'rev-parse', 'HEAD');
+    };
+    // Wait for both before failing, so the temporary directory isn't removed while git still writes to it.
+    const [remoteSetup, sourceSetup] = await Promise.allSettled([seedRemote(), commitSource()]);
+    if (remoteSetup.status === 'rejected') throw remoteSetup.reason;
+    if (sourceSetup.status === 'rejected') throw sourceSetup.reason;
+    const [previousSha, sourceSha] = [remoteSetup.value, sourceSetup.value];
 
     const options = { root, latestVersion: async () => '0.11.2', resolveLock: fixtureLock };
     const result = await publishClaudePlugin(options);
     expect(result.status).toBe('published');
-    expect(await git(root, 'show', `${result.sha}^:obsolete.txt`)).toBe('Old bundle');
-    expect(await git(root, 'rev-parse', `${result.sha}^`)).toBe(previousSha);
-    expect(await git(root, 'ls-tree', '--name-only', result.sha)).not.toContain('obsolete.txt');
-    expect(JSON.parse(await git(root, 'show', `${result.sha}:.claude-plugin/plugin.json`)).version).toBe('0.11.2');
-    expect(
-      JSON.parse(await git(root, 'show', `${result.sha}:runtime/package-lock.json`)).packages['node_modules/fluxmail']
-        .version,
-    ).toBe('0.11.2');
-    expect(JSON.parse(await git(root, 'show', `${result.sha}:.mcp.json`)).mcpServers.fluxmail.command).toBe('node');
-    expect(JSON.parse(await git(root, 'show', `${result.sha}:plugin.json`)).version).toBe('0.11.2');
-    expect(JSON.parse(await git(root, 'show', `${result.sha}:mcp.json`)).mcpServers.fluxmail.type).toBe('stdio');
-    expect(await git(root, 'rev-parse', 'HEAD')).toBe(sourceSha);
+    const objects = await readObjects(root, [
+      `${result.sha}^:obsolete.txt`,
+      `${result.sha}^`,
+      `${result.sha}:obsolete.txt`,
+      `${result.sha}:.claude-plugin/plugin.json`,
+      `${result.sha}:runtime/package-lock.json`,
+      `${result.sha}:.mcp.json`,
+      `${result.sha}:plugin.json`,
+      `${result.sha}:mcp.json`,
+      'HEAD',
+    ]);
+    const json = (name: string) => {
+      const object = objects.get(`${result.sha}:${name}`);
+      if (!object) throw new Error(`The published bundle has no ${name}.`);
+      return JSON.parse(object.content);
+    };
+    expect(objects.get(`${result.sha}^:obsolete.txt`)?.content).toBe('Old bundle');
+    expect(objects.get(`${result.sha}^`)?.sha).toBe(previousSha);
+    expect(objects.has(`${result.sha}:obsolete.txt`)).toBe(false);
+    expect(json('.claude-plugin/plugin.json').version).toBe('0.11.2');
+    expect(json('runtime/package-lock.json').packages['node_modules/fluxmail'].version).toBe('0.11.2');
+    expect(json('.mcp.json').mcpServers.fluxmail.command).toBe('node');
+    expect(json('plugin.json').version).toBe('0.11.2');
+    expect(json('mcp.json').mcpServers.fluxmail.type).toBe('stdio');
+    expect(objects.get('HEAD')?.sha).toBe(sourceSha);
     expect(await git(root, 'status', '--porcelain')).toBe('');
     expect(
       await publishClaudePlugin({
