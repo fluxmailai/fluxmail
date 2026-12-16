@@ -3,7 +3,7 @@
 import { strict as assert } from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -134,7 +134,7 @@ try {
   });
   assert.equal(setup.status, 0, setup.stderr);
   process.stdout.write(setup.stdout);
-  const tools = await checkConfiguration(dataDirectory, {});
+  await checkConfiguration(dataDirectory, {});
   for (const profile of ['full', 'read-write', 'read-only']) {
     await checkConfiguration(dataDirectory, { permission_profile: profile });
   }
@@ -221,6 +221,7 @@ function checkTools(args, dataDirectory, profile) {
     child.on('error', finish);
     child.on('close', (code) => {
       if (!completed) finish(new Error(`MCP process exited with status ${code}: ${stderr}`));
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- failure is the error that stopped the check, passed on unchanged.
       if (failure) reject(failure);
       else resolve(toolList);
     });

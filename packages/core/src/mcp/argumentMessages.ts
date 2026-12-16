@@ -149,6 +149,7 @@ function sizeMessage(inputSchema: JsonSchema | undefined, issue: ArgumentMessage
   const bound = big ? issue.maximum : issue.minimum;
   if (typeof bound !== 'number' && typeof bound !== 'bigint') return undefined;
   const most = big ? 'most' : 'least';
+  // oxlint-disable-next-line typescript/switch-exhaustiveness-check -- The default case covers a missing origin.
   switch (issue.origin) {
     case 'number':
     case 'int':
@@ -246,6 +247,7 @@ const FORMATS: Readonly<Record<string, string>> = {
 function formatMessage(issue: ArgumentMessageIssue): string | undefined {
   const { format } = issue;
   if (format && Object.hasOwn(FORMATS, format)) return `must be ${FORMATS[format]}`;
+  // oxlint-disable-next-line typescript/switch-exhaustiveness-check -- The default case covers a missing format.
   switch (format) {
     case 'regex':
       return typeof issue.pattern === 'string' ? `must match the pattern ${issue.pattern}` : undefined;

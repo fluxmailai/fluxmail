@@ -65,6 +65,7 @@ export class AccountRegistry {
       ({ provider }) => provider as EmailProvider & { close?: () => Promise<void> },
     );
     this.providers.clear();
+    // oxlint-disable-next-line typescript/await-thenable -- A provider without close() adds undefined, which allSettled counts as fulfilled.
     const results = await Promise.allSettled(providers.map((provider) => provider.close?.()));
     const failure = results.find((result) => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;
@@ -164,7 +165,7 @@ export class AccountRegistry {
       if (!(err instanceof EmailError)) throw err;
       const reconnect =
         existing.length === 1
-          ? `To reconnect ${existing[0]!.email}, rerun this command with ` + `"--reauthorize ${existing[0]!.id}".`
+          ? `To reconnect ${existing[0]!.email}, rerun this command with "--reauthorize ${existing[0]!.id}".`
           : 'To reconnect an existing account, rerun this command with "--reauthorize <account-id>".';
       throw new EmailError(err.code, `${err.message} ${reconnect}`);
     }

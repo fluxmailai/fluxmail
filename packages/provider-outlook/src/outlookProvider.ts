@@ -179,6 +179,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     const onAbort = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Callers expect the signal's own abort reason.
       reject(signal?.reason);
     };
     const timer = setTimeout(() => {

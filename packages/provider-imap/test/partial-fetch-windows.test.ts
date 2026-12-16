@@ -133,11 +133,11 @@ async function windowServer(pdf: Buffer, windows: Windows, options: { readAgain?
             const name = match[1]!;
             const start = match[2] === undefined ? undefined : Number(match[2]);
             const length = match[3] === undefined ? undefined : Number(match[3]);
-            if (/\.MIME$/.test(name)) {
+            if (name.endsWith('.MIME')) {
               items.push(Buffer.from(` BODY[${name}] `), literal(Buffer.from(mime[name.slice(0, -5)] ?? '')));
               continue;
             }
-            if (/^HEADER/.test(name)) {
+            if (name.startsWith('HEADER')) {
               items.push(
                 Buffer.from(` BODY[${name}] `),
                 literal(Buffer.from('Message-ID: <plan@example.test>\r\n\r\n')),

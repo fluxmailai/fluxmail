@@ -275,6 +275,7 @@ describe('feedback MCP tool', () => {
             'abort',
             () => {
               canceled();
+              // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Like fetch, the fake rejects with the signal's abort reason.
               reject(init.signal.reason);
             },
             { once: true },
@@ -433,6 +434,7 @@ describe('feedback intake client', () => {
     const fetch = vi.fn(
       (_url, init) =>
         new Promise((_resolve, reject) => {
+          // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Like fetch, the fake rejects with the signal's abort reason.
           init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
         }),
     );

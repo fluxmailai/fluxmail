@@ -61,8 +61,7 @@ describe('CLI stdio startup', () => {
 
   afterEach(async () => {
     for (const context of contexts.splice(0)) {
-      context.scheduler.stop();
-      context.licenseController.stop();
+      await Promise.all([context.scheduler.stop(), context.licenseController.stop()]);
       await context.registry.close();
       const client = (context.db as unknown as { $client: { open: boolean; close(): void } }).$client;
       if (client.open) client.close();

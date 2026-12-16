@@ -1119,6 +1119,7 @@ describe('GmailProvider modify', () => {
       let attempts = 0;
       withLabelStore(provider, (labels) => async () => {
         attempts++;
+        // oxlint-disable-next-line typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
         if (attempts > 1) throw nameTaken();
         // Gmail creates the label but the answer is lost to a server error.
         labels.push({ id: 'Label_9', name: 'Receipts', type: 'user' });
@@ -1143,6 +1144,7 @@ describe('GmailProvider modify', () => {
     const { provider, batchModify } = providerWithBatchModify();
     const { list } = withLabelStore(provider, (labels) => async () => {
       labels.push({ id: 'Label_4', name: 'receipts', type: 'user' });
+      // oxlint-disable-next-line typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
       throw nameTaken();
     });
 
@@ -1158,6 +1160,7 @@ describe('GmailProvider modify', () => {
   it('explains the refusal when Gmail refuses a name no label has', async () => {
     const { provider, batchModify } = providerWithBatchModify();
     withLabelStore(provider, () => async () => {
+      // oxlint-disable-next-line typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
       throw nameTaken();
     });
 
@@ -1173,6 +1176,7 @@ describe('GmailProvider modify', () => {
   it('explains a label name Gmail rejects when moving messages', async () => {
     const { provider, batchModify } = providerWithBatchModify();
     withLabelStore(provider, () => async () => {
+      // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
       throw { response: { status: 400, data: { error: { message: 'Invalid label name' } } } };
     });
 
@@ -1187,6 +1191,7 @@ describe('GmailProvider modify', () => {
     const { provider, batchModify } = providerWithBatchModify();
     withLabelStore(provider, (labels) => async () => {
       labels.push({ id: 'Label_s', name: 'Receipts', type: 'system' });
+      // oxlint-disable-next-line typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
       throw nameTaken();
     });
 
@@ -1199,6 +1204,7 @@ describe('GmailProvider modify', () => {
   it('keeps the cause of a token refresh 400 instead of blaming the label name', async () => {
     const { provider, batchModify } = providerWithBatchModify();
     withLabelStore(provider, () => async () => {
+      // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
       throw {
         config: { url: 'https://oauth2.googleapis.com/token' },
         response: { status: 400, data: { error: { message: 'unauthorized_client' } } },
@@ -1774,6 +1780,7 @@ describe('GmailProvider folder creation', () => {
         { id: 'Label_p', name: 'Projects', type: 'user' },
         { id: 'Label_y', name: 'Projects/2026', type: 'user' },
       );
+      // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
       throw { response: { status: 409, data: { error: { message: 'Label name exists or conflicts' } } } };
     });
 
@@ -1806,6 +1813,7 @@ describe('GmailProvider folder creation', () => {
     const { provider, create, labels } = providerWithLabels(system);
     create.mockImplementationOnce(async () => {
       labels.push({ id: 'Label_x', name: 'Receipts', type: 'user' });
+      // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error -- A plain object stands in for a Gmail API error with only the fields the provider reads.
       throw { response: { status: 409, data: { error: { message: 'Label name exists or conflicts' } } } };
     });
 

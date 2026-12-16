@@ -239,8 +239,8 @@ const folderPatch = z
   })
   .strict();
 
-// oxlint-disable-next-line typescript/no-explicit-any -- Route handlers have different Hono context types.
 function jsonError(
+  // oxlint-disable-next-line typescript/no-explicit-any -- Route handlers have different Hono context types.
   c: any,
   error: unknown,
   diagnostics?: { requestId: string; connectionStage: ConnectionStage },

@@ -27,6 +27,7 @@ interface Run {
   code: number | undefined;
   stdout: string;
   stderr: string;
+  // oxlint-disable-next-line typescript/no-explicit-any -- Each test reads the fields of the command it ran.
   json: any;
   telemetry: Array<Record<string, unknown>>;
 }
@@ -1038,7 +1039,7 @@ describe('Cloud credentials', () => {
 
       const results = await Promise.all([1, 2, 3, 4].map(() => spawnCli(['--instance', 'cloud', 'status'])));
 
-      expect(results).toEqual(Array(4).fill({ code: 0, stderr: '' }));
+      expect(results).toEqual(Array.from({ length: 4 }, () => ({ code: 0, stderr: '' })));
       expect(slow.state.refreshes).toEqual(['seeded-refresh']);
       expect(slow.state.replayed).toBe(false);
     } finally {

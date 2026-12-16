@@ -3106,7 +3106,7 @@ describe('ImapProvider reply threading', () => {
     /** Validity drops stored rows of a reset folder, as Fluxmail Cloud's store does. */
     class InvalidatingStore extends MemoryStore {
       override async invalidateMailbox(path: string, uidValidity: string) {
-        for (const row of [...this.rows.values()])
+        for (const row of this.rows.values())
           if (row.mailboxPath === path && row.uidValidity !== uidValidity) this.rows.delete(row.id);
       }
     }

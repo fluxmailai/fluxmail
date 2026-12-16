@@ -2142,10 +2142,7 @@ describe('EmailService search pagination', () => {
     try {
       const search = service.listMessages(account.id, { text: 'private search' });
       let settled = false;
-      void search.then(
-        () => (settled = true),
-        () => (settled = true),
-      );
+      void search.then(() => (settled = true)).catch(() => (settled = true));
       const expected = expect(search).rejects.toMatchObject({
         code: 'provider_unavailable',
         data: { reason: 'search_timeout', exhausted: false },

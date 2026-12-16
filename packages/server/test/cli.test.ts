@@ -1629,7 +1629,7 @@ describe('CLI telemetry', () => {
       expect(JSON.stringify(context.db.select().from(instanceSettings).all())).not.toContain(privateSecret);
       expect(JSON.stringify(context.db.select().from(instanceSettings).all())).not.toContain(licenseKey);
     } finally {
-      context.licenseController.stop();
+      await context.licenseController.stop();
       (context.db as unknown as { $client: { close(): void } }).$client.close();
     }
     expect(JSON.stringify(capture.mock.calls)).not.toContain(privateSecret);
@@ -1917,7 +1917,7 @@ describe('CLI telemetry', () => {
         clientSecret: 'migrated-google-secret',
       });
     } finally {
-      context.licenseController.stop();
+      await context.licenseController.stop();
       (context.db as unknown as { $client: { close(): void } }).$client.close();
     }
   });

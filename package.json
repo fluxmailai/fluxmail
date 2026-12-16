@@ -11,7 +11,7 @@
   "packageManager": "pnpm@12.27.0",
   "scripts": {
     "build": "pnpm -r build && tsc -p test/fixtures/tsconfig.json",
-    "lint": "oxlint .",
+    "lint": "node scripts/lint.mjs",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "typecheck": "pnpm -r typecheck && tsc -p test/fixtures/tsconfig.source.json",
@@ -44,6 +44,7 @@
     "commander": "^15.1.0",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

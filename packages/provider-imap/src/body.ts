@@ -488,7 +488,7 @@ function partNode(structure: MessageStructureObject, part: string): MessageStruc
 // in one with no line break. A truncated part can also end inside an escape;
 // those bytes are dropped. A complete part keeps a trailing `=X` as text.
 function decodeQuotedPrintable(raw: Buffer, complete: boolean): Buffer {
-  let text = raw
+  const text = raw
     .toString('latin1')
     .replace(/=[ \t]*\r?\n/g, '')
     .replace(complete ? /=[ \t]*\r?$/ : /=(?:[\da-fA-F]|\r)?$/, '');

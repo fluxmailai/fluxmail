@@ -32,6 +32,7 @@ function denied(command: string, env: Record<string, string> = {}): Promise<bool
         encoding: 'utf8',
         env: { ...process.env, GH_REPO: '', GH_HOST: '', ...env },
       },
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- execFile's error is an Error, but its Node type extends Omit<ErrnoException>.
       (error, out) => (error ? fail(error) : done(out.includes('"permissionDecision":"deny"'))),
     );
     child.stdin?.end(JSON.stringify({ tool_input: { command }, cwd: repo }));

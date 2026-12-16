@@ -579,7 +579,7 @@ describe('LicenseController', () => {
       expect(calls).toHaveLength(1);
       expect(readLeaseRow(runningDb)?.token).toBe(token);
     } finally {
-      controller.stop();
+      await controller.stop();
       (runningDb as unknown as { $client: { close(): void } }).$client.close();
       (localCliDb as unknown as { $client: { close(): void } }).$client.close();
       vi.useRealTimers();
@@ -600,7 +600,7 @@ describe('LicenseController', () => {
     configuration.setLicenseKey(`fluxmail_lic_${'ef'.repeat(20)}`);
     controller.wake();
     await vi.waitFor(() => expect(readLeaseRow(db)?.token).toBe(token));
-    controller.stop();
+    await controller.stop();
   });
 
   it('refreshes a replacement key after an older refresh finishes', async () => {
@@ -635,7 +635,7 @@ describe('LicenseController', () => {
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     await vi.waitFor(() => expect(readLeaseRow(db)?.token).toBe(replacementToken));
     expect(calls.map((call) => (call.body as { licenseKey: string }).licenseKey)).toEqual([oldKey, replacementKey]);
-    controller.stop();
+    await controller.stop();
   });
 });
 

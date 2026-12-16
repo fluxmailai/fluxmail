@@ -1425,10 +1425,9 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
       const release = (context?: ReturnType<typeof createContext>) =>
         (released ??= context
           ? closeAppContext(context, [closeServer()])
-          : closeServer().then(
-              () => [],
-              (error: unknown) => [error],
-            ));
+          : closeServer()
+              .then((): unknown[] => [])
+              .catch((error: unknown) => [error]));
       try {
         recordCliOperationProperties(program, {
           startup_data_dir_source: process.env.FLUXMAIL_DATA_DIR ? 'environment' : 'default',

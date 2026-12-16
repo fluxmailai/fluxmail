@@ -149,7 +149,7 @@ describe('SqliteImapStateStore', () => {
     await store.saveMany([{ ...location(2), threadId: 'ith_moved' }]);
 
     const found = await store.findByLocations('INBOX', '10', [1, 2, 3, 4]);
-    expect(found.map((row) => [row.uid, row.threadId]).sort()).toEqual([
+    expect(found.map((row) => [row.uid, row.threadId]).sort(([a], [b]) => Number(a) - Number(b))).toEqual([
       [1, 'ith_1'],
       [2, 'ith_moved'],
     ]);

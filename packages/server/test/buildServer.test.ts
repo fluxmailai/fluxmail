@@ -412,7 +412,13 @@ describe('MCP unknown arguments', () => {
   it('rejects an unknown argument in every closed input object without calling the service', async () => {
     const calls: PropertyKey[] = [];
     const service = new Proxy({} as EmailService, {
-      get: (_target, key) => (key === 'then' ? undefined : (...args: unknown[]) => (calls.push(key), args)),
+      get: (_target, key) =>
+        key === 'then'
+          ? undefined
+          : (...args: unknown[]) => {
+              calls.push(key);
+              return args;
+            },
     });
     const client = await connectMcp(service, { permissions: ALL_MAIL_PERMISSION_POLICY });
     try {

@@ -41,14 +41,15 @@ jobs:
       - name: Check Claude Code plugin
         run: pnpm plugin:check
 
-      - name: Lint
-        run: pnpm lint
-
       - name: Check formatting
         run: pnpm format:check
 
       - name: Build
         run: pnpm build
+
+      # The type-aware rules read the other packages' types from their build output.
+      - name: Lint
+        run: pnpm lint
 
       - name: Typecheck
         run: pnpm typecheck

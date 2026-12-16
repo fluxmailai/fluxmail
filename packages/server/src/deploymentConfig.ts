@@ -258,7 +258,9 @@ function readToml(file: string): TomlTable {
   try {
     parsed = parse(readFileSync(file, 'utf8'));
   } catch (error) {
-    throw new Error(`Could not parse ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Could not parse ${file}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
   validateTomlKeys(parsed, file);
   return parsed;
@@ -512,7 +514,9 @@ export function readSecretEnvironment(
     try {
       value = readFileSync(file, 'utf8').replace(/\r?\n$/, '');
     } catch (error) {
-      throw new Error(`Could not read ${name}_FILE: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`Could not read ${name}_FILE: ${error instanceof Error ? error.message : String(error)}`, {
+        cause: error,
+      });
     }
     if (!value) throw new Error(`${name}_FILE points to an empty file`);
     return { value, source: 'environment-file' };
@@ -726,7 +730,8 @@ export function writeDeploymentConfig(file: string, content: string, options: { 
       try {
         linkSync(temporary, file);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${file} already exists`);
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+          throw new Error(`${file} already exists`, { cause: error });
         throw error;
       }
     } else {

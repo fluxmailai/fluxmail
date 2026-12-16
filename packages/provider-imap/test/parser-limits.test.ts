@@ -24,7 +24,7 @@ async function startServer(literalBytes: number) {
     socket.write('* OK ready\r\n');
     let buffered = '';
     let answered = false;
-    socket.on('data', async (chunk: Buffer) => {
+    const onData = async (chunk: Buffer) => {
       buffered += chunk.toString('latin1');
       let end: number;
       while ((end = buffered.indexOf('\r\n')) >= 0) {
@@ -53,6 +53,9 @@ async function startServer(literalBytes: number) {
         }
         if (!socket.destroyed) socket.write(`\r\n${tag} OK done\r\n`);
       }
+    };
+    socket.on('data', (chunk: Buffer) => {
+      void onData(chunk);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

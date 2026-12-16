@@ -50,7 +50,10 @@ async function harness(kind: 'stdio' | 'http', telemetry: Telemetry) {
     // Match the application's stateless HTTP lifecycle: a server per request.
     const handler = createMcpHandler(() => server(telemetry, kind));
     cleanups.push(() => handler.close());
-    const http = createServer(toNodeHandler(handler));
+    const nodeHandler = toNodeHandler(handler);
+    const http = createServer((request, response) => {
+      void nodeHandler(request, response);
+    });
     await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
     cleanups.push(
       () => new Promise<void>((resolve, reject) => http.close((error) => (error ? reject(error) : resolve()))),

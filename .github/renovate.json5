@@ -80,5 +80,12 @@
       groupName: 'MCP SDK',
       groupSlug: 'mcp-sdk',
     },
+    {
+      // Lint turns on whole rule categories, so a new oxlint can bring rules the code doesn't pass
+      // yet. Its own pull request keeps that from holding up every other update.
+      matchPackageNames: ['oxlint', 'oxlint-tsgolint'],
+      groupName: 'oxlint',
+      groupSlug: 'oxlint',
+    },
   ],
 }

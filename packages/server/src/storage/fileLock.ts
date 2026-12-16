@@ -184,7 +184,7 @@ function acquireFileLock(lockPath: string, options: FileLockOptions): () => void
       }
       if (tryRemoveAbandonedLock(lockPath, options.staleMs)) continue;
       if (Date.now() - startedAt >= options.timeoutMs) {
-        throw new Error(`Timed out waiting for ${options.description}`);
+        throw new Error(`Timed out waiting for ${options.description}`, { cause: error });
       }
       Atomics.wait(WAIT_ARRAY, 0, 0, 25);
     }
