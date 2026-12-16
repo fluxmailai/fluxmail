@@ -75,7 +75,8 @@ jobs:
 
       # Shards balance their files by the file times main recorded last before this run was created,
       # so every shard, and every re-run of one, splits the files the same way. The lookup runs in the
-      # background while the workspace is set up.
+      # background while the workspace is set up. Its output goes to a file: while it holds the step's
+      # output open, the step waits for it to finish.
       - name: Look up main's test times
         run: |
           (
@@ -87,7 +88,7 @@ jobs:
             # Written whole, so the step that waits for it never reads a half-written status.
             echo "$status" > "$RUNNER_TEMP/timings-key.status.tmp"
             mv "$RUNNER_TEMP/timings-key.status.tmp" "$RUNNER_TEMP/timings-key.status"
-          ) &
+          ) > "$RUNNER_TEMP/timings-key.shell.log" 2>&1 < /dev/null &
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -108,7 +109,7 @@ jobs:
             [[ -f "$RUNNER_TEMP/timings-key.status" ]] && break
             sleep 0.3
           done
-          cat "$RUNNER_TEMP/timings-key.log"
+          cat "$RUNNER_TEMP/timings-key.log" "$RUNNER_TEMP/timings-key.shell.log"
           if [[ "$(cat "$RUNNER_TEMP/timings-key.status" 2> /dev/null)" != 0 ]]; then
             echo "::error::Could not look up main's test times."
             exit 1
