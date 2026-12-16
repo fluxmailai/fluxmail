@@ -130,6 +130,11 @@ const REQUEST_TIMEOUT_MESSAGE = 'The mail provider took too long to respond.';
 const UNTRUSTED_CERTIFICATE_MESSAGE =
   "The mail server's certificate isn't trusted. See https://fluxmail.ai/docs/troubleshooting#the-mail-servers-certificate-isnt-trusted.";
 
+/** Every new connection fails until the mail provider renews the certificate. */
+const EXPIRED_CERTIFICATE_MESSAGE =
+  "The mail server's certificate has expired, so Fluxmail can't connect to it. " +
+  "Retrying won't help until the mail provider renews it. Ask the user to contact their mail provider.";
+
 const MESSAGE_UNREADABLE_MESSAGE =
   "Fluxmail can't read this message because the mail server's reply for it is invalid. Trying again won't help. " +
   "Open the message in the mail provider's own app instead.";
@@ -162,6 +167,9 @@ function safeMessage(error: unknown, code: string): string {
   }
   if (code === 'provider_unavailable' && isEmailError(error) && error.failure?.reason === 'tls_untrusted') {
     return UNTRUSTED_CERTIFICATE_MESSAGE;
+  }
+  if (code === 'provider_unavailable' && isEmailError(error) && error.failure?.ioCode === 'CERT_HAS_EXPIRED') {
+    return EXPIRED_CERTIFICATE_MESSAGE;
   }
   if (isSearchTimeout(error)) return error.message;
   if (isMessageUnreadable(error))

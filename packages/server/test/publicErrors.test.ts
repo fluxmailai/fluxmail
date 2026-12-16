@@ -299,6 +299,30 @@ describe('public errors', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
+  it('tells the caller that an expired server certificate needs the mail provider without the provider message', () => {
+    const result = publicError(
+      new EmailError(
+        'provider_unavailable',
+        'IMAP/SMTP operation failed: certificate has expired (imap.private.example)',
+        undefined,
+        {
+          provider: 'imap',
+          phase: 'connect',
+          reason: 'tls_error',
+          ioCode: 'CERT_HAS_EXPIRED',
+        },
+      ),
+      'request_7',
+    );
+    expect(result).toEqual({
+      code: 'provider_unavailable',
+      message:
+        "The mail server's certificate has expired, so Fluxmail can't connect to it. Retrying won't help until the mail provider renews it. Ask the user to contact their mail provider.",
+      requestId: 'request_7',
+    });
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
+
   it('uses the same certificate message when a network proxy breaks trust for a Gmail request', () => {
     const result = publicError(
       new EmailError('provider_unavailable', 'Gmail request failed: private detail', undefined, {
