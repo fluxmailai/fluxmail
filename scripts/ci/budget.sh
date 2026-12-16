@@ -7,7 +7,7 @@
 # dependencies once, and failing it would keep it out of the merge queue for good.
 set -euo pipefail
 
-budget="${1:?Pass the job's budget in seconds.}"
+budget="${1:?Pass the budget in seconds as the first argument.}"
 now=$(date +%s)
 started="${JOB_STARTED:?The job did not record its start time.}"
 if [[ -n "${SETUP_DONE:-}" ]]; then

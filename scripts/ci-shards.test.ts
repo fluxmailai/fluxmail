@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -140,5 +141,35 @@ describe('CI checks', () => {
 
   it('keep their budgets within the job budget, less its setup', () => {
     expect(CHECKS.reduce((total, check) => total + check.budget, 0)).toBeLessThanOrEqual(35 - 15);
+  });
+});
+
+describe('job budget', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const budget = (env: Record<string, string>) =>
+    spawnSync('bash', [path.join(repositoryRoot, 'scripts/ci/budget.sh'), '35'], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', ...env },
+    });
+
+  it('passes a job within its budget and warns about slow setup', () => {
+    const result = budget({ JOB_STARTED: String(now() - 30), SETUP_DONE: String(now() - 10) });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('::warning::Setup took 20s, over its 15s budget.');
+  });
+
+  it('fails a job over its budget', () => {
+    const result = budget({ JOB_STARTED: String(now() - 40) });
+    expect(result.status).toBe(1);
+    // The script reads the clock a moment later, which can be the next second.
+    expect(result.stdout).toMatch(/::error::The job took 4[01]s, over its 35s budget\./);
+  });
+
+  it('only warns when the job installed dependencies the cache missed', () => {
+    const result = budget({ JOB_STARTED: String(now() - 40), DEPENDENCY_CACHE: 'cold' });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toMatch(
+      /::warning::The job took 4[01]s, over its 35s budget, because it installed dependencies the cache didn't have\./,
+    );
   });
 });
