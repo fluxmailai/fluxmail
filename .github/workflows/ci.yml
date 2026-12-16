@@ -80,7 +80,8 @@ jobs:
       - name: Look up main's test times
         run: |
           (
-            if bash scripts/ci/timings-key.sh > "$RUNNER_TEMP/timings-key" 2> "$RUNNER_TEMP/timings-key.log"; then
+            # It usually takes about a second. The limit makes sure "Find main's test times" sees it end.
+            if timeout 60 bash scripts/ci/timings-key.sh > "$RUNNER_TEMP/timings-key" 2> "$RUNNER_TEMP/timings-key.log"; then
               status=0
             else
               status=$?
@@ -105,12 +106,19 @@ jobs:
       - name: Find main's test times
         id: timings
         run: |
-          for _ in $(seq 100); do
-            [[ -f "$RUNNER_TEMP/timings-key.status" ]] && break
-            sleep 0.3
-          done
+          # The lookup gives up after 60 seconds, so it has written its status well before this does.
+          deadline=$((SECONDS + 75))
+          until [[ -f "$RUNNER_TEMP/timings-key.status" ]] || ((SECONDS >= deadline)); do sleep 0.3; done
           cat "$RUNNER_TEMP/timings-key.log" "$RUNNER_TEMP/timings-key.shell.log"
-          if [[ "$(cat "$RUNNER_TEMP/timings-key.status" 2> /dev/null)" != 0 ]]; then
+          if [[ ! -f "$RUNNER_TEMP/timings-key.status" ]]; then
+            echo "::error::The lookup of main's test times never finished."
+            exit 1
+          fi
+          status=$(cat "$RUNNER_TEMP/timings-key.status")
+          if [[ "$status" == 124 ]]; then
+            echo "::error::The lookup of main's test times took over 60 seconds."
+            exit 1
+          elif [[ "$status" != 0 ]]; then
             echo "::error::Could not look up main's test times."
             exit 1
           fi
