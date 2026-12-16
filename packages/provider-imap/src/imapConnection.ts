@@ -22,12 +22,15 @@ export interface ImapProviderOptions {
   resolveSender?: (email: string) => EmailAddress | undefined;
 }
 
-/** Run one IMAP step, recording it as the failure phase if it throws. */
-export async function imapStep<T>(phase: FailurePhase, fn: () => Promise<T>): Promise<T> {
+/**
+ * Run one IMAP step, recording it as the failure phase if it throws. `secure` says whether the connection
+ * uses implicit TLS.
+ */
+export async function imapStep<T>(phase: FailurePhase, fn: () => Promise<T>, secure = false): Promise<T> {
   try {
     return await fn();
   } catch (error) {
-    throw mapImapError(error, phase);
+    throw mapImapError(error, phase, secure);
   }
 }
 
@@ -103,7 +106,8 @@ export function smtpTransportOptions(config: ImapCredentials['smtp']) {
     requireTLS: config.security === 'starttls',
     auth: { user: config.user, pass: config.password },
     // Nodemailer waits 30 seconds for a greeting by default, as long as the
-    // whole setup check. Fail sooner so a security mode mismatch is reported.
+    // whole setup check. Fail sooner so a security mode mismatch, or a server
+    // that accepted TLS but stays silent, is reported before then.
     greetingTimeout: 10_000,
   };
 }
@@ -238,7 +242,7 @@ export abstract class ImapConnection {
       return client;
     } catch (error) {
       client.close();
-      throw mapImapError(error, 'connect');
+      throw mapImapError(error, 'connect', this.options.credentials.imap.security === 'tls');
     } finally {
       if (this.connectingImap === client) this.connectingImap = undefined;
     }
