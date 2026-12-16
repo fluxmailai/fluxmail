@@ -32,13 +32,19 @@ const CODE = /\.(?:[cm]?[jt]s|tsx)$/;
 // Files that no package's code or tests read. Only the tests in scripts/ look at them.
 const SCRIPTS_ONLY =
   /^(?:docs\/|\.claude\/|\.agents\/|\.claude-plugin\/|integrations\/|[^/]+\.md$|server\.json$|glama\.json$)/;
-const STARTS_PROCESSES = /\bchild_process\b|\bspawn(?:Sync)?\(|\bfork\(|\bexec(?:File)?(?:Sync)?\(|\bexeca\b|\/dist\//;
+// A file that starts processes may run its package's built code, so it depends on all of it.
+const STARTS_PROCESSES = /\bchild_process\b|\bexeca\b|\/dist\//;
+// A relative path in any string also counts, because files load workers and fixtures by path, as in
+// `new URL('./worker.ts', import.meta.url)`, without importing them.
+const RELATIVE_PATHS = /['"`](\.\.?\/[^'"`\s]*)['"`]/g;
 const IMPORTS =
   /\bfrom\s+['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s+['"]([^'"]+)['"]|\brequire\(\s*['"]([^'"]+)['"]\s*\)/g;
 
-/** The specifiers a file imports, exports from or requires. */
+/** The specifiers a file imports, exports from or requires, and every relative path it names. */
 export function importsOf(text) {
-  return [...text.matchAll(IMPORTS)].map((match) => match[1] ?? match[2] ?? match[3] ?? match[4]);
+  const imports = [...text.matchAll(IMPORTS)].map((match) => match[1] ?? match[2] ?? match[3] ?? match[4]);
+  const paths = [...text.matchAll(RELATIVE_PATHS)].map((match) => match[1]);
+  return [...new Set([...imports, ...paths])];
 }
 
 /**

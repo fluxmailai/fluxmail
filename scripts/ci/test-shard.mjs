@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Runs one CI test shard.
 //
-//   node scripts/ci/test-shard.mjs --shard 3 --of 8 --timings <file> --out <dir>
+//   node scripts/ci/test-shard.mjs --shard 3 --of 8 --timings <file> --out <dir> [--since <commit> --expect-base <sha>]
 //
-// Every shard lists the same test files and reads the same timings, so every shard computes the
-// same partition. Each one checks that the partition gives every file to exactly one shard, runs its
+// Without --since every test file runs. With it, only the files that the changes since <commit> can
+// reach run (scripts/ci/select-tests.mjs), and every file runs if <commit> isn't <sha>. Every shard
+// lists the same test files, selects the same ones and reads the same timings, so every shard
+// computes the same partition. Each one checks that the partition gives every file to exactly one shard, runs its
 // own files with vitest, and checks from vitest's report that it ran exactly those files and that
 // none was skipped as a whole. It writes the partition's fingerprint and the files it ran to <out>,
-// so the "Build and test" job can check that the shards agreed and together ran every file. The
+// so the "Build and test" job can check that the shards agreed and together ran every selected file. The
 // file durations it writes there are what main records for the next run to balance on.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

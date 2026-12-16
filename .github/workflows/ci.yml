@@ -194,8 +194,9 @@ jobs:
         run: bash scripts/ci/budget.sh 35
 
   # The ruleset requires a check named "Build and test". This job reports it. It fails unless every
-  # check, every test shard and the Docker build passed, and unless the shards together ran every
-  # test file exactly once. It also runs when a run is cancelled, because GitHub counts a skipped
+  # check, every test shard and the Docker build passed, and unless the shards together ran each
+  # selected test file exactly once: on a pull request, the files its changes can reach, and in the
+  # merge queue and on main, every file. It also runs when a run is cancelled, because GitHub counts a skipped
   # required check as passing.
   result:
     name: Build and test
@@ -218,7 +219,9 @@ jobs:
           pattern: test-shard-*
           path: .context/test-shards
 
-      - name: Require the shards to have run every test file once
+      # On a pull request the shards run only the files its changes can reach. Everywhere else they
+      # must have run every test file.
+      - name: Require the shards to have run each selected test file once
         id: verify
         if: ${{ !cancelled() }}
         run: node scripts/ci/verify-shards.mjs .context/test-shards --timings .context/test-timings.json

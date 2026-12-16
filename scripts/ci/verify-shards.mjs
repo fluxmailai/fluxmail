@@ -3,9 +3,11 @@
 //
 //   node scripts/ci/verify-shards.mjs <dir with one test-shard-*/ folder per shard> [--timings <out.json>]
 //
-// The shards must have computed the same partition from the same list of test files, there must be
-// one report for each shard, and together they must have run every file exactly once. With
-// --timings it merges the shards' file durations into one file for later runs to balance on.
+// The shards must have selected the same files and computed the same partition from the same list of
+// test files, there must be one report for each shard, and together they must have run each selected
+// file exactly once. A run that wasn't narrowed to a pull request's changes must have selected every
+// file. With --timings, a run of every file merges the shards' file durations into one file for later
+// runs to balance on.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

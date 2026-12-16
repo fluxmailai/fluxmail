@@ -133,4 +133,38 @@ describe('test selection', () => {
       ),
     ).toEqual(['./a.js', './b.js', './c.js', './d.js', './e.js']);
   });
+
+  it('runs tests that load a changed file by path instead of importing it', () => {
+    const byPath = new Map([
+      ...sources,
+      [
+        'packages/core/src/pdf.ts',
+        "new Worker(new URL(import.meta.url.endsWith('.ts') ? './pdfWorker.ts' : './pdfWorker.js', import.meta.url));",
+      ],
+      ['packages/core/src/pdfWorker.ts', 'export {};'],
+      ['packages/core/test/fixtures/child.ts', 'export {};'],
+      [
+        'packages/core/test/child.test.ts',
+        "const entry = fileURLToPath(new URL('./fixtures/child.ts', import.meta.url));",
+      ],
+    ]);
+    const tests = [...testFiles, 'packages/core/test/child.test.ts'];
+    const pick = (changed: string[]) => selectTests({ changed, testFiles: tests, sources: byPath, packages });
+    expect(pick(['packages/core/src/pdfWorker.ts'])).toMatchObject({
+      selected: expect.arrayContaining(['packages/core/test/pdf.test.ts']),
+    });
+    expect(pick(['packages/core/test/fixtures/child.ts'])).toMatchObject({
+      selected: expect.arrayContaining(['packages/core/test/child.test.ts']),
+    });
+  });
+
+  it('does not count a regular expression or database exec as starting a process', () => {
+    const execs = new Map([
+      ...sources,
+      ['packages/core/src/pdf.ts', "export const pdf = /x/.exec('x') ?? db.exec('select 1');"],
+    ]);
+    const result = selectTests({ changed: ['packages/core/src/mail.ts'], testFiles, sources: execs, packages });
+    expect(result).toMatchObject({ all: false });
+    expect(result.all ? [] : result.selected).not.toContain('packages/core/test/pdf.test.ts');
+  });
 });
