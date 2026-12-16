@@ -1,0 +1,51 @@
+name: Set up the workspace
+description: Install Node.js, pnpm and the locked dependencies, restoring node_modules from main's cache when the lockfile matches
+inputs:
+  save-cache:
+    description: Save node_modules after a fresh install. One job per run is enough.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22
+
+    # Corepack comes with Node.js 22. It installs the pnpm version package.json names and checks its
+    # signature, which is quicker than a separate action.
+    - name: Enable pnpm
+      shell: bash
+      run: corepack enable
+
+    # Pull requests and the merge queue read caches that main saved, so one that leaves the lockfile
+    # alone gets node_modules without installing. A pull request that changes the lockfile saves its
+    # own cache, which only its later runs can read.
+    - name: Restore node_modules
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'packages/*/package.json') }}
+        path: |
+          node_modules
+          packages/*/node_modules
+          ~/.cache/node/corepack
+
+    - name: Install dependencies
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Save node_modules
+      if: inputs.save-cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'packages/*/package.json') }}
+        path: |
+          node_modules
+          packages/*/node_modules
+          ~/.cache/node/corepack
+
+    - name: Put the workspace's tools on PATH
+      shell: bash
+      run: echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"

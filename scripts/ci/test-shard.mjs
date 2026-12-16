@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// Runs one CI test shard.
+//
+//   node scripts/ci/test-shard.mjs --shard 3 --of 8 --timings <file> --out <dir>
+//
+// Every shard lists the same test files and reads the same timings, so every shard computes the
+// same partition. Each one checks that the partition gives every file to exactly one shard, runs its
+// own files with vitest, and checks from vitest's report that it ran exactly those files and that
+// none was skipped as a whole. It writes the partition's fingerprint and the files it ran to <out>,
+// so the "Build and test" job can check that the shards agreed and together ran every file. The
+// file durations it writes there are what main records for the next run to balance on.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+const SLOW_FILE_MS = 20_000;
+
+/** Every test file vitest.config.ts includes, relative to the repository root and sorted. */
+export function listTestFiles(root = ROOT) {
+  const output = execFileSync(path.join(root, 'node_modules/.bin/vitest'), ['list', '--filesOnly', '--json'], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const files = JSON.parse(output).map((entry) => path.relative(root, entry.file));
+  return [...new Set(files)].toSorted((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Splits files into `count` shards with the longest-processing-time rule: the slowest file goes to
+ * the shard with the least work so far. A file without a recorded time counts as the median time.
+ * Ties go to the lower shard and files of equal time keep their name order, so the result depends
+ * only on the inputs.
+ */
+export function partition(files, timings, count) {
+  const known = files.map((file) => timings[file]).filter((ms) => Number.isFinite(ms) && ms >= 0);
+  const fallback = known.length > 0 ? known.toSorted((a, b) => a - b)[Math.floor(known.length / 2)] : 1_000;
+  const weighted = files
+    .map((file) => ({ file, ms: Number.isFinite(timings[file]) && timings[file] >= 0 ? timings[file] : fallback }))
+    .toSorted((a, b) => b.ms - a.ms || a.file.localeCompare(b.file));
+  const shards = Array.from({ length: count }, () => ({ files: [], ms: 0 }));
+  for (const { file, ms } of weighted) {
+    let target = shards[0];
+    for (const shard of shards) if (shard.ms < target.ms) target = shard;
+    target.files.push(file);
+    target.ms += ms;
+  }
+  for (const shard of shards) shard.files.sort((a, b) => a.localeCompare(b));
+  return shards;
+}
+
+/** Throws unless every file is in exactly one shard. */
+export function assertCovers(files, shards) {
+  const seen = new Map();
+  for (const [index, shard] of shards.entries()) {
+    for (const file of shard.files) {
+      if (seen.has(file)) throw new Error(`${file} is in shards ${seen.get(file) + 1} and ${index + 1}.`);
+      seen.set(file, index);
+    }
+  }
+  const missing = files.filter((file) => !seen.has(file));
+  const extra = [...seen.keys()].filter((file) => !files.includes(file));
+  if (missing.length > 0) throw new Error(`No shard runs ${missing.join(', ')}.`);
+  if (extra.length > 0) throw new Error(`Shards run files that are not tests: ${extra.join(', ')}.`);
+}
+
+export function fingerprint(files, shards) {
+  return createHash('sha256')
+    .update(JSON.stringify({ files, shards: shards.map((shard) => shard.files) }))
+    .digest('hex');
+}
+
+/** The files vitest reported, their durations, and any file it skipped or failed to run. */
+export function readReport(report) {
+  const durations = {};
+  const notRun = [];
+  for (const result of report.testResults) {
+    const file = path.relative(ROOT, result.name);
+    durations[file] = Math.max(0, Math.round(result.endTime - result.startTime));
+    const ran = result.assertionResults.some((test) => test.status === 'passed' || test.status === 'failed');
+    if (!ran && result.status !== 'failed') notRun.push(file);
+  }
+  return { durations, notRun };
+}
+
+function readTimings(file) {
+  if (!file || !existsSync(file)) return {};
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+function main() {
+  const { values } = parseArgs({
+    options: {
+      shard: { type: 'string' },
+      of: { type: 'string' },
+      timings: { type: 'string' },
+      out: { type: 'string' },
+    },
+  });
+  const index = Number(values.shard) - 1;
+  const count = Number(values.of);
+  if (!Number.isInteger(count) || count < 1 || !Number.isInteger(index) || index < 0 || index >= count) {
+    throw new Error('Pass --shard <n> --of <count> with 1 <= n <= count.');
+  }
+  const out = path.resolve(values.out ?? '.context/test-shard');
+  mkdirSync(out, { recursive: true });
+
+  const files = listTestFiles();
+  const timings = readTimings(values.timings);
+  const shards = partition(files, timings, count);
+  assertCovers(files, shards);
+  const mine = shards[index].files;
+  const print = fingerprint(files, shards);
+  const timed = files.filter((file) => file in timings).length;
+  console.log(
+    `Shard ${index + 1} of ${count}: ${mine.length} of ${files.length} test files, about ${Math.round(shards[index].ms / 1000)}s of file time. ` +
+      `${timed} files have a time from main. Partition ${print.slice(0, 12)}.`,
+  );
+
+  const report = path.join(out, 'vitest.json');
+  const workers = String(os.availableParallelism());
+  const run = spawnSync(
+    path.join(ROOT, 'node_modules/.bin/vitest'),
+    ['run', `--maxWorkers=${workers}`, '--reporter=default', '--reporter=json', `--outputFile.json=${report}`, ...mine],
+    { cwd: ROOT, stdio: 'inherit' },
+  );
+
+  const problems = [];
+  if (!existsSync(report)) problems.push('vitest wrote no report.');
+  else {
+    const { durations, notRun } = readReport(JSON.parse(readFileSync(report, 'utf8')));
+    const ran = Object.keys(durations).toSorted();
+    const unexpected = ran.filter((file) => !mine.includes(file));
+    const absent = mine.filter((file) => !(file in durations));
+    if (absent.length > 0) problems.push(`vitest did not report ${absent.join(', ')}.`);
+    if (unexpected.length > 0) problems.push(`vitest ran files outside this shard: ${unexpected.join(', ')}.`);
+    if (notRun.length > 0) problems.push(`Every test was skipped in ${notRun.join(', ')}.`);
+    // A file's tests run one after another, so one slow file sets a floor under its shard's time.
+    // Its time moves with how busy the runner is, so this warns rather than fails.
+    for (const [file, ms] of Object.entries(durations)) {
+      if (ms > SLOW_FILE_MS)
+        console.log(
+          `::warning file=${file}::${file} took ${(ms / 1000).toFixed(1)}s. Split test files that take over 20s.`,
+        );
+    }
+    writeFileSync(path.join(out, 'timings.json'), `${JSON.stringify(durations, null, 2)}\n`);
+    writeFileSync(
+      path.join(out, 'shard.json'),
+      `${JSON.stringify({ shard: index + 1, of: count, fingerprint: print, files, ran }, null, 2)}\n`,
+    );
+  }
+  for (const problem of problems) console.error(`::error::${problem}`);
+  if (run.status !== 0) console.error(`::error::vitest exited with ${run.status ?? run.signal}.`);
+  process.exitCode = run.status === 0 && problems.length === 0 ? 0 : 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();
