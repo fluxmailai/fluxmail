@@ -2142,6 +2142,7 @@ describe('EmailService search pagination', () => {
     try {
       const search = service.listMessages(account.id, { text: 'private search' });
       let settled = false;
+      // oxlint-disable-next-line promise/prefer-catch -- then() with two callbacks keeps a throw in the first from reaching the second.
       void search.then(
         () => (settled = true),
         () => (settled = true),

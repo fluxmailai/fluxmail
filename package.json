@@ -11,9 +11,9 @@
   "packageManager": "pnpm@12.27.0",
   "scripts": {
     "build": "pnpm -r build && tsc -p test/fixtures/tsconfig.json",
-    "lint": "bun lint --no-script --report-unused-disable-directives-severity=error",
-    "format": "bun fmt",
-    "format:check": "bun fmt --check",
+    "lint": "oxlint --type-aware --report-unused-disable-directives-severity=error",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
     "typecheck": "pnpm -r typecheck && tsc -p test/fixtures/tsconfig.source.json",
     "test": "vitest run",
     "docs:generate": "pnpm build && tsx scripts/generate-public-docs.ts",
@@ -42,11 +42,11 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@types/node": "^26.6.11",
     "commander": "^15.1.0",
+    "oxfmt": "^0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
-  },
-  "optionalDependencies": {
-    "bun": "1.4.5-canary.20261208.1"
   }
 }

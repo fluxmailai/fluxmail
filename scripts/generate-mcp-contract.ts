@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { ALL_MAIL_PERMISSION_POLICY } from '../packages/server/src/permissions.js';
 import { SHARED_TOOL_NAMES, sharedToolTarget, type SharedToolName } from '../packages/core/src/mcp/tools.js';
-import { formatSource, listServerTools } from './mcp-server-tools.js';
+import { formatWithOxfmt, listServerTools } from './mcp-server-tools.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const OUTPUT = path.join(ROOT, 'packages/core/src/mcp/tools.generated.ts');
@@ -91,7 +91,7 @@ async function generateMcpContract(): Promise<string> {
     '// Keyed by plain strings so core still builds when a tool is added or renamed before regeneration.\n' +
     `export const SHARED_TOOL_INPUT_SCHEMAS: Readonly<Record<string, Record<string, unknown>>> = ${JSON.stringify(schemas, null, 2)};\n\n` +
     `export const SHARED_TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, Record<string, unknown>>> = ${JSON.stringify(outputSchemas, null, 2)};\n`;
-  return formatSource(OUTPUT, source);
+  return formatWithOxfmt(OUTPUT, source);
 }
 
 async function main(): Promise<void> {
