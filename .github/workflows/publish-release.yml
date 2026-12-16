@@ -203,6 +203,20 @@ jobs:
           name: release-build-${{ inputs.release_sha }}
           path: ${{ runner.temp }}/release-build
 
+      # The runner can carry a stored Docker Hub login. When that login stops working, Docker Hub
+      # refuses every pull, even of public base images. This job's own Docker config holds only the
+      # GHCR login below, so base images are pulled anonymously. It keeps the runner's CLI plugins.
+      # It must come before Buildx is set up, because the builder is recorded in this config.
+      - name: Use a Docker config without the runner's logins
+        run: |
+          runner_config="${DOCKER_CONFIG:-$HOME/.docker}"
+          job_config="$RUNNER_TEMP/docker-config"
+          mkdir -p "$job_config"
+          if [[ -d "$runner_config/cli-plugins" ]]; then
+            ln -sfn "$runner_config/cli-plugins" "$job_config/cli-plugins"
+          fi
+          echo "DOCKER_CONFIG=$job_config" >> "$GITHUB_ENV"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
