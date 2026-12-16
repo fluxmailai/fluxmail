@@ -18,9 +18,9 @@ import { FULL_PERMISSION_POLICY } from '../src/permissions.js';
 
 const host = process.env.GREENMAIL_HOST;
 
-// Without GreenMail these tests skip, which is fine on a laptop. CI starts GreenMail, so a skip
-// there means the setup broke and the tests never ran.
-if (process.env.CI && !host)
+// Without GreenMail these tests skip, which is fine on a laptop. CI sets GREENMAIL_HOST only where it
+// starts GreenMail, so a skip there means the setup broke and the tests never ran.
+if (process.env.GITHUB_ACTIONS === 'true' && !host)
   throw new Error('GREENMAIL_HOST is not set, so CI would skip the GreenMail integration tests.');
 
 function closeDb(db: FluxmailDb): void {
