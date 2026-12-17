@@ -1,7 +1,7 @@
 ---
 title: 'Telemetry'
 description: 'Turn off anonymous telemetry and see what usage data and optional feedback Fluxmail sends.'
-updated: '2026-12-15'
+updated: '2026-12-17'
 ---
 
 Fluxmail collects anonymous usage events and error reports by default. You can turn them off without disabling email operations or feedback you explicitly choose to send.
@@ -29,7 +29,7 @@ Depending on the operation, events can also include:
 - Installation size: the plan, and mailbox and member counts, including mailbox totals by provider.
 - MCP clients: the client's self-reported name and version, limited to 128 and 64 characters and kept as the client supplies them, a client category such as `claude_code`, and the MCP protocol version. MCP sign-in, approval, token and revocation events record their outcomes and OAuth error codes, and whether a token request exchanged a code or refreshed a token.
 
-Internal, provider, timeout and uncertain-send failures also produce error reports with the operation name and a safe error code. Fluxmail sends at most 10 events an hour for the same failed operation and error code. It counts the rest in `telemetry.repeats.json` in the data directory and sends that count with the next event.
+Internal, provider, timeout and uncertain-send failures also produce error reports with the operation name and a safe error code. Fluxmail sends at most 10 events an hour for the same failed operation and error code. It counts the rest in `telemetry.repeats.json` in the data directory. When the same failure happens again after the hour, its event carries that count. A count that is never sent is deleted after 30 days.
 
 ## Data excluded from anonymous telemetry
 
