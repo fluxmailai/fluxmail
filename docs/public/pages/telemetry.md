@@ -29,7 +29,9 @@ Depending on the operation, events can also include:
 - Installation size: the plan, and mailbox and member counts, including mailbox totals by provider.
 - MCP clients: the client's self-reported name and version, limited to 128 and 64 characters and kept as the client supplies them, a client category such as `claude_code`, and the MCP protocol version. MCP sign-in, approval, token and revocation events record their outcomes and OAuth error codes, and whether a token request exchanged a code or refreshed a token.
 
-Internal, provider, timeout and uncertain-send failures also produce error reports with the operation name and a safe error code. Fluxmail sends at most 10 events an hour for the same failed operation and error code. It counts the rest in `telemetry.repeats.json` in the data directory. When the same failure happens again after the hour, its event carries that count. A count that is never sent is deleted after 30 days.
+Internal, provider, timeout and uncertain-send failures also produce error reports with the operation name and a safe error code.
+
+Fluxmail sends at most 10 events an hour for the same failed operation and error code, counted separately for the CLI, MCP and REST. Later failures in that hour send no usage event or error report. Fluxmail counts them in `telemetry.repeats.json` in the data directory, which holds only the interface, operation name, error code, the time the hour started and the counts. When the same failure happens again after the hour, its event carries that count.
 
 ## Data excluded from anonymous telemetry
 
