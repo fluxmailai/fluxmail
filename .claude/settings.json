@@ -28,7 +28,15 @@
       "Bash(git -C * reset --hard*)",
       "Bash(git -C * checkout -- *)",
       "Bash(git switch *--discard-changes*)",
-      "Bash(git -C * restore *)"
+      "Bash(git -C * restore *)",
+      "Bash(git -C * checkout .*)",
+      "Bash(git -C * checkout * -- *)",
+      "Bash(git -C * checkout -f*)",
+      "Bash(git -C * checkout --force*)",
+      "Bash(git -C * switch *--discard-changes*)",
+      "Bash(git -C * switch -f*)",
+      "Bash(git -C * switch --force*)",
+      "Bash(git switch --force*)"
     ],
     "ask": [
       "Bash(git stash drop*)",
