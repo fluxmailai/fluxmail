@@ -1,4 +1,44 @@
 {
+  "permissions": {
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.dev.vars)",
+      "Read(**/.dev.vars.local)",
+      "Bash(git reset --hard*)",
+      "Bash(git * reset --hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git * checkout -- *)",
+      "Bash(git clean *)",
+      "Bash(git stash clear*)",
+      "Bash(git stash pop*)",
+      "Bash(git *--no-verify*)"
+    ],
+    "ask": [
+      "Bash(git stash drop*)",
+      "Bash(gh pr merge*)",
+      "Bash(gh api *pulls/*/merge*)",
+      "Bash(gh api graphql*mergePullRequest*)",
+      "Bash(gh api graphql*enablePullRequestAutoMerge*)",
+      "Bash(gh workflow run*)",
+      "Bash(gh secret *)",
+      "Bash(gh variable set*)",
+      "Bash(gh variable delete*)",
+      "Bash(*npm publish*)",
+      "Bash(*pnpm publish*)",
+      "Bash(*pnpm * publish*)",
+      "Bash(*publish:all*)",
+      "Bash(*plugin:publish*)",
+      "Bash(*scripts/publish.mjs*)",
+      "Bash(gh release create*)",
+      "Bash(gh release edit*)",
+      "Bash(gh release delete*)",
+      "Bash(git push *--tags*)",
+      "Bash(git push * v*)",
+      "Bash(git push *refs/tags/*)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
