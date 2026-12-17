@@ -40,16 +40,28 @@ function isCount(value: unknown): value is RepeatCount {
   return [start, sent, suppressed].every((item) => typeof item === 'number' && Number.isFinite(item) && item >= 0);
 }
 
-/** Whether a count has nothing left to do: a finished window with nothing held back, or any count past STALE_MS. */
+/**
+ * Whether a count has nothing left to do: a finished window with nothing held back, or any count past
+ * STALE_MS. A count that starts in the future was recorded while the clock ran ahead, so its age is
+ * unknown and it expires too.
+ */
 function expired(count: RepeatCount, now: number): boolean {
-  return now - count.start >= (count.suppressed > 0 ? STALE_MS : REPEAT_WINDOW_MS);
+  return now < count.start || now - count.start >= (count.suppressed > 0 ? STALE_MS : REPEAT_WINDOW_MS);
+}
+
+function parseCounts(text: string): Map<string, RepeatCount> {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map();
+    return new Map(Object.entries(parsed).filter((entry): entry is [string, RepeatCount] => isCount(entry[1])));
+  } catch {
+    return new Map();
+  }
 }
 
 function readStoredCounts(file: string): Map<string, RepeatCount> {
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map();
-    return new Map(Object.entries(parsed).filter((entry): entry is [string, RepeatCount] => isCount(entry[1])));
+    return parseCounts(readFileSync(file, 'utf8'));
   } catch {
     return new Map();
   }
@@ -76,10 +88,19 @@ function writeCounts(file: string, counts: Map<string, RepeatCount>): void {
 export function pruneFailedOperationCounts(dataDir: string, now: number = Date.now()): void {
   try {
     const file = path.join(dataDir, FILE);
-    const stored = readStoredCounts(file);
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      return;
+    }
+    const stored = parseCounts(text);
     const current = unexpired(stored, now);
+    if (current.size > 0 && current.size === stored.size) return;
+    // Another process may have saved a count since the read. Leave the file for the next prune.
+    if (readFileSync(file, 'utf8') !== text) return;
     if (current.size === 0) rmSync(file, { force: true });
-    else if (current.size < stored.size) writeCounts(file, current);
+    else writeCounts(file, current);
   } catch {
     // A count that can't be pruned is tried again later.
   }
@@ -111,8 +132,8 @@ export function admitFailedOperation(
     // A count past STALE_MS reads as missing, so it is never sent.
     const counts = unexpired(readStoredCounts(file), now);
     const current = counts.get(key);
-    // A clock that moved backwards starts a new window too.
-    const open = current !== undefined && now >= current.start && now - current.start < REPEAT_WINDOW_MS;
+    // A count from a clock that has since moved backwards was dropped above, so the window starts again.
+    const open = current !== undefined && now - current.start < REPEAT_WINDOW_MS;
     if (open && current.sent >= REPEAT_LIMIT) {
       counts.set(key, { ...current, suppressed: current.suppressed + 1 });
       writeCounts(file, counts);

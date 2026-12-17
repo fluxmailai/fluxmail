@@ -109,13 +109,24 @@ describe('repeated failure counts', () => {
     expect(admitFailedOperation(dir, other, start + STALE_MS - 1)).toEqual({ send: true, suppressed: 3 });
   });
 
-  it('starts a new window without throwing when the clock moves backwards', () => {
+  it('drops a count recorded while the clock ran ahead, because its age is unknown', () => {
     const dir = dataDir();
     const key = repeatKey('cli', 'emails send', 'uncertain');
-    const start = 1_800_000_000_000;
-    for (let index = 0; index < REPEAT_LIMIT + 2; index++) admitFailedOperation(dir, key, start);
+    const ahead = 1_800_000_000_000 + 40 * DAY_MS;
+    for (let index = 0; index < REPEAT_LIMIT + 5; index++) admitFailedOperation(dir, key, ahead);
 
-    expect(admitFailedOperation(dir, key, start - REPEAT_WINDOW_MS)).toEqual({ send: true, suppressed: 2 });
+    // The clock is corrected and the failure comes back 35 days after it was counted.
+    const now = 1_800_000_000_000 + 35 * DAY_MS;
+    expect(admitFailedOperation(dir, key, now)).toEqual({ send: true, suppressed: 0 });
+    expect(JSON.parse(readFileSync(path.join(dir, 'telemetry.repeats.json'), 'utf8'))).toEqual({
+      [key]: { start: now, sent: 1, suppressed: 0 },
+    });
+
+    // Pruning drops a count from the future as well.
+    const file = path.join(dir, 'telemetry.repeats.json');
+    writeFileSync(file, JSON.stringify({ [key]: { start: ahead, sent: REPEAT_LIMIT, suppressed: 5 } }));
+    pruneFailedOperationCounts(dir, now);
+    expect(existsSync(file)).toBe(false);
   });
 
   it('prunes counts past 30 days and finished windows without a new failure', () => {
