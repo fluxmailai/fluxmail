@@ -18,7 +18,7 @@ runs:
       shell: bash
       run: corepack enable
 
-    # Pull requests and the merge queue read caches that main saved, so one that leaves the lockfile
+    # Pull requests read caches that main saved, so one that leaves the lockfile
     # alone gets node_modules without installing. A pull request that changes the lockfile saves its
     # own cache, which only its later runs can read.
     # When the lockfile changed, main's newest node_modules is the starting point, so the install
