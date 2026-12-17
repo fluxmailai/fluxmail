@@ -459,6 +459,7 @@ export function createTelemetry(options: {
   // Held-back failure counts expire even when the failure never comes back, including in a server that
   // runs for weeks. With telemetry off they will not be sent, so they are deleted.
   function pruneRepeatCounts(): void {
+    if (closed || shutdownPromise) return;
     const now = Date.now();
     if (lastPrune !== undefined && now >= lastPrune && now - lastPrune < REPEAT_WINDOW_MS) return;
     lastPrune = now;

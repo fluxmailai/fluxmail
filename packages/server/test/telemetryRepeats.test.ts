@@ -129,6 +129,18 @@ describe('repeated failure counts', () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it('keeps the window and its held-back count when the clock steps back a little', () => {
+    const dir = dataDir();
+    const key = repeatKey('cli', 'emails send', 'uncertain');
+    const start = 1_800_000_000_000;
+    for (let index = 0; index < REPEAT_LIMIT + 2; index++) admitFailedOperation(dir, key, start);
+
+    // A clock sync moves time back two seconds.
+    pruneFailedOperationCounts(dir, start - 2_000);
+    expect(admitFailedOperation(dir, key, start - 2_000)).toEqual({ send: false, suppressed: 0 });
+    expect(admitFailedOperation(dir, key, start + REPEAT_WINDOW_MS)).toEqual({ send: true, suppressed: 3 });
+  });
+
   it('prunes counts past 30 days and finished windows without a new failure', () => {
     const dir = dataDir();
     const file = path.join(dir, 'telemetry.repeats.json');

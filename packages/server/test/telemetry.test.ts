@@ -196,6 +196,19 @@ describe('telemetry', () => {
       now.mockRestore();
     }
   });
+  it('leaves the counts file alone after telemetry shuts down', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+    const file = path.join(dataDir, 'telemetry.repeats.json');
+    const telemetry = createTelemetry({
+      dataDir,
+      env: {},
+      client: { capture: vi.fn(), shutdown: async () => undefined },
+    });
+    await telemetry.shutdown();
+    writeFileSync(file, JSON.stringify({ 'cli:emails send:uncertain': { start: 1, sent: 10, suppressed: 4 } }));
+    captureOperation(telemetry, { productSurface: 'mcp', operation: 'list_emails', outcome: 'success', durationMs: 5 });
+    expect(existsSync(file)).toBe(true);
+  });
   it('keeps a replayed uncertain delivery out of error tracking but still counts it', async () => {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
     const capture = vi.fn();

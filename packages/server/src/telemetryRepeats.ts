@@ -42,11 +42,13 @@ function isCount(value: unknown): value is RepeatCount {
 
 /**
  * Whether a count has nothing left to do: a finished window with nothing held back, or any count past
- * STALE_MS. A count that starts in the future was recorded while the clock ran ahead, so its age is
- * unknown and it expires too.
+ * STALE_MS. A count that starts more than a window in the future was recorded while the clock ran ahead,
+ * so its age is unknown and it expires too. A smaller step back, such as a clock sync, keeps the window.
  */
 function expired(count: RepeatCount, now: number): boolean {
-  return now < count.start || now - count.start >= (count.suppressed > 0 ? STALE_MS : REPEAT_WINDOW_MS);
+  return (
+    count.start - now > REPEAT_WINDOW_MS || now - count.start >= (count.suppressed > 0 ? STALE_MS : REPEAT_WINDOW_MS)
+  );
 }
 
 function parseCounts(text: string): Map<string, RepeatCount> {
@@ -132,7 +134,7 @@ export function admitFailedOperation(
     // A count past STALE_MS reads as missing, so it is never sent.
     const counts = unexpired(readStoredCounts(file), now);
     const current = counts.get(key);
-    // A count from a clock that has since moved backwards was dropped above, so the window starts again.
+    // A window from a clock that ran far ahead was dropped above. A small step back stays in the window.
     const open = current !== undefined && now - current.start < REPEAT_WINDOW_MS;
     if (open && current.sent >= REPEAT_LIMIT) {
       counts.set(key, { ...current, suppressed: current.suppressed + 1 });
