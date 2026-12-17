@@ -1,8 +1,18 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { admitFailedOperation, REPEAT_LIMIT, REPEAT_WINDOW_MS, repeatKey } from '../src/telemetryRepeats.js';
+import {
+  admitFailedOperation,
+  pruneFailedOperationCounts,
+  removeFailedOperationCounts,
+  REPEAT_LIMIT,
+  REPEAT_WINDOW_MS,
+  repeatKey,
+  STALE_MS,
+} from '../src/telemetryRepeats.js';
+
+const DAY_MS = 24 * 60 * 60_000;
 
 function dataDir(): string {
   return mkdtempSync(path.join(tmpdir(), 'fluxmail-repeats-'));
@@ -83,5 +93,69 @@ describe('repeated failure counts', () => {
     for (let index = 0; index < REPEAT_LIMIT + 5; index++) {
       expect(admitFailedOperation(missing, 'cli:emails send:uncertain', 1)).toEqual({ send: true, suppressed: 0 });
     }
+  });
+
+  it('drops a count that was never reported after 30 days instead of sending it', () => {
+    const dir = dataDir();
+    const key = repeatKey('cli', 'emails send', 'uncertain');
+    const start = 1_800_000_000_000;
+    for (let index = 0; index < REPEAT_LIMIT + 7; index++) admitFailedOperation(dir, key, start);
+
+    expect(admitFailedOperation(dir, key, start + 31 * DAY_MS)).toEqual({ send: true, suppressed: 0 });
+
+    // Just inside 30 days, the count is still reported.
+    const other = repeatKey('mcp', 'send_email', 'uncertain');
+    for (let index = 0; index < REPEAT_LIMIT + 3; index++) admitFailedOperation(dir, other, start);
+    expect(admitFailedOperation(dir, other, start + STALE_MS - 1)).toEqual({ send: true, suppressed: 3 });
+  });
+
+  it('starts a new window without throwing when the clock moves backwards', () => {
+    const dir = dataDir();
+    const key = repeatKey('cli', 'emails send', 'uncertain');
+    const start = 1_800_000_000_000;
+    for (let index = 0; index < REPEAT_LIMIT + 2; index++) admitFailedOperation(dir, key, start);
+
+    expect(admitFailedOperation(dir, key, start - REPEAT_WINDOW_MS)).toEqual({ send: true, suppressed: 2 });
+  });
+
+  it('prunes counts past 30 days and finished windows without a new failure', () => {
+    const dir = dataDir();
+    const file = path.join(dir, 'telemetry.repeats.json');
+    const start = 1_800_000_000_000;
+    const stale = repeatKey('cli', 'emails send', 'uncertain');
+    const fresh = repeatKey('mcp', 'list_emails', 'provider_unavailable');
+    for (let index = 0; index < REPEAT_LIMIT + 4; index++) admitFailedOperation(dir, stale, start);
+    for (let index = 0; index < REPEAT_LIMIT + 2; index++) admitFailedOperation(dir, fresh, start + 20 * DAY_MS);
+    admitFailedOperation(dir, repeatKey('rest', 'listMessages', 'not_found'), start + 20 * DAY_MS);
+
+    pruneFailedOperationCounts(dir, start + 31 * DAY_MS);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+      [fresh]: { start: start + 20 * DAY_MS, sent: REPEAT_LIMIT, suppressed: 2 },
+    });
+
+    pruneFailedOperationCounts(dir, start + 20 * DAY_MS + STALE_MS);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('leaves counts in use alone and never creates the file when pruning', () => {
+    const dir = dataDir();
+    const file = path.join(dir, 'telemetry.repeats.json');
+    pruneFailedOperationCounts(dir, 1_800_000_000_000);
+    expect(existsSync(file)).toBe(false);
+
+    admitFailedOperation(dir, 'cli:emails send:uncertain', 1_800_000_000_000);
+    const before = readFileSync(file, 'utf8');
+    pruneFailedOperationCounts(dir, 1_800_000_000_000 + 1_000);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+
+    pruneFailedOperationCounts(path.join(dir, 'missing'), 1_800_000_000_000);
+  });
+
+  it('removes every count when telemetry is turned off', () => {
+    const dir = dataDir();
+    for (let index = 0; index < REPEAT_LIMIT + 2; index++) admitFailedOperation(dir, 'cli:emails send:uncertain', 1);
+    removeFailedOperationCounts(dir);
+    expect(existsSync(path.join(dir, 'telemetry.repeats.json'))).toBe(false);
+    removeFailedOperationCounts(dir);
   });
 });
