@@ -90,7 +90,8 @@
       "Bash(*npm deprecate*)",
       "Bash(*npm trust*)",
       "Bash(*npm access*)",
-      "Bash(*npm owner*)"
+      "Bash(*npm owner*)",
+      "Bash(git -C * push *--mirror*)"
     ]
   },
   "hooks": {
