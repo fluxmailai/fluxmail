@@ -31,7 +31,7 @@ Depending on the operation, events can also include:
 
 Internal, provider, timeout and uncertain-send failures also produce error reports with the operation name and a safe error code.
 
-Fluxmail sends at most 10 events an hour for the same failed operation and error code, counted separately for the CLI, MCP and REST. Later failures in that hour send no usage event or error report. Fluxmail counts them in `telemetry.repeats.json` in the data directory, which holds only the interface, operation name, error code, the time the hour started and the counts. When the same failure happens again after the hour, its event carries that count.
+Fluxmail sends at most 10 events an hour for the same failed operation and error code, counted separately for the CLI, MCP and REST. Later failures in that hour send no usage event or error report. Fluxmail counts them in `telemetry.repeats.json` in the data directory, which holds only the interface, operation name, error code, the time the hour started and the counts. When the same failure happens again after the hour, its event carries that count. Fluxmail never sends a count more than 30 days old. It deletes older counts when it runs a command. A running server checks for them while it handles requests, at most once an hour. Turning telemetry off deletes the file. `fluxmail telemetry disable` deletes it right away. With `FLUXMAIL_TELEMETRY=0` or `DO_NOT_TRACK=1` set, Fluxmail deletes it at those same points.
 
 ## Data excluded from anonymous telemetry
 

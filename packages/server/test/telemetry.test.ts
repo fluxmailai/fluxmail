@@ -142,6 +142,73 @@ describe('telemetry', () => {
     expect(capture).not.toHaveBeenCalled();
     expect(existsSync(path.join(dataDir, 'telemetry.repeats.json'))).toBe(false);
   });
+  it('deletes held-back failure counts when telemetry is turned off', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+    const file = path.join(dataDir, 'telemetry.repeats.json');
+    const held = { 'cli:emails send:uncertain': { start: Date.now(), sent: 10, suppressed: 4 } };
+
+    writeFileSync(file, JSON.stringify(held));
+    setTelemetryEnabled(dataDir, false);
+    expect(existsSync(file)).toBe(false);
+
+    // An environment opt-out never runs the command, so the next operation deletes the counts instead.
+    setTelemetryEnabled(dataDir, true);
+    writeFileSync(file, JSON.stringify(held));
+    const capture = vi.fn();
+    const telemetry = createTelemetry({
+      dataDir,
+      env: { DO_NOT_TRACK: '1' },
+      client: { capture, shutdown: async () => undefined },
+    });
+    captureOperation(telemetry, { productSurface: 'cli', operation: 'status', outcome: 'success', durationMs: 5 });
+    await telemetry.shutdown();
+    expect(capture).not.toHaveBeenCalled();
+    expect(existsSync(file)).toBe(false);
+  });
+  it('prunes a stale count on the next operation, and again about once an hour in a long-running process', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+    const file = path.join(dataDir, 'telemetry.repeats.json');
+    const capture = vi.fn();
+    const now = vi.spyOn(Date, 'now');
+    const day = 24 * 60 * 60_000;
+    const start = 1_800_000_000_000;
+    const success = { productSurface: 'mcp' as const, operation: 'list_emails', outcome: 'success' as const };
+    try {
+      now.mockReturnValue(start);
+      const telemetry = createTelemetry({ dataDir, env: {}, client: { capture, shutdown: async () => undefined } });
+      writeFileSync(
+        file,
+        JSON.stringify({
+          'cli:emails send:uncertain': { start: start - 31 * day, sent: 10, suppressed: 4 },
+          'mcp:send_email:uncertain': { start: start - 29 * day - 30 * 60_000, sent: 10, suppressed: 2 },
+        }),
+      );
+      captureOperation(telemetry, { ...success, durationMs: 5 });
+      expect(Object.keys(JSON.parse(readFileSync(file, 'utf8')))).toEqual(['mcp:send_email:uncertain']);
+
+      // The remaining count passes 30 days while the server keeps running without that failure.
+      now.mockReturnValue(start + day - 60_000);
+      captureOperation(telemetry, { ...success, durationMs: 5 });
+      expect(existsSync(file)).toBe(false);
+      await telemetry.shutdown();
+      expect(capture.mock.calls.some(([call]) => 'repeats_suppressed' in call.properties)).toBe(false);
+    } finally {
+      now.mockRestore();
+    }
+  });
+  it('leaves the counts file alone after telemetry shuts down', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
+    const file = path.join(dataDir, 'telemetry.repeats.json');
+    const telemetry = createTelemetry({
+      dataDir,
+      env: {},
+      client: { capture: vi.fn(), shutdown: async () => undefined },
+    });
+    await telemetry.shutdown();
+    writeFileSync(file, JSON.stringify({ 'cli:emails send:uncertain': { start: 1, sent: 10, suppressed: 4 } }));
+    captureOperation(telemetry, { productSurface: 'mcp', operation: 'list_emails', outcome: 'success', durationMs: 5 });
+    expect(existsSync(file)).toBe(true);
+  });
   it('keeps a replayed uncertain delivery out of error tracking but still counts it', async () => {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-telemetry-'));
     const capture = vi.fn();

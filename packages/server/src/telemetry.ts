@@ -17,7 +17,13 @@ import {
 import { INVALID_ARGUMENT_REASONS, invalidArgumentProperties, type ArgumentIssue } from '@fluxmail/core/mcp';
 import { VERSION } from './version.js';
 import { operationFactProperties, operationTimingProperties } from './operationTiming.js';
-import { admitFailedOperation, repeatKey } from './telemetryRepeats.js';
+import {
+  admitFailedOperation,
+  pruneFailedOperationCounts,
+  REPEAT_WINDOW_MS,
+  removeFailedOperationCounts,
+  repeatKey,
+} from './telemetryRepeats.js';
 
 // PostHog project tokens are public ingestion identifiers. This is the same
 // project and first-party proxy used by fluxmail.ai.
@@ -430,7 +436,10 @@ export function isTelemetryEnabled(dataDir: string, env?: NodeJS.ProcessEnv): bo
 export function setTelemetryEnabled(dataDir: string, enabled: boolean): void {
   const file = telemetryDisabledFile(dataDir);
   if (enabled) rmSync(file, { force: true });
-  else writeFileSync(file, 'disabled\n', { mode: 0o600 });
+  else {
+    writeFileSync(file, 'disabled\n', { mode: 0o600 });
+    removeFailedOperationCounts(dataDir);
+  }
 }
 
 export function createTelemetry(options: {
@@ -445,6 +454,18 @@ export function createTelemetry(options: {
   let shutdownPromise: Promise<void> | undefined;
   const idleWaiters = new Set<() => void>();
   let closed = false;
+  let lastPrune: number | undefined;
+
+  // Held-back failure counts expire even when the failure never comes back, including in a server that
+  // runs for weeks. With telemetry off they will not be sent, so they are deleted.
+  function pruneRepeatCounts(): void {
+    if (closed || shutdownPromise) return;
+    const now = Date.now();
+    if (lastPrune !== undefined && now >= lastPrune && now - lastPrune < REPEAT_WINDOW_MS) return;
+    lastPrune = now;
+    if (isTelemetryEnabled(options.dataDir, env)) pruneFailedOperationCounts(options.dataDir, now);
+    else removeFailedOperationCounts(options.dataDir);
+  }
 
   function beginActivity(): () => void {
     if (closed || shutdownPromise) return () => {};
@@ -511,6 +532,11 @@ export function createTelemetry(options: {
   return {
     beginActivity,
     capture(event, properties = {}) {
+      try {
+        pruneRepeatCounts();
+      } catch {
+        // Telemetry must never affect Fluxmail behavior.
+      }
       const telemetry = initialize();
       if (!telemetry) return;
       try {
