@@ -4,6 +4,24 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-17
+
+### Changed
+
+- [MCP / REST] Record in anonymous telemetry the mailbox type on successful operations, whether an email list or search reached the end of its results, and a fixed reason for six kinds of refused request, such as an expired page token ([#427](https://github.com/fluxmailai/fluxmail/pull/427))
+- [MCP / CLI / REST] Send at most 10 anonymous telemetry events an hour for the same failed operation and error code. Fluxmail counts the rest in `telemetry.repeats.json` in the data directory and sends the count with the first event for that failure after the hour ends ([#427](https://github.com/fluxmailai/fluxmail/pull/427))
+- Stop saving IMAP message subjects in Fluxmail's database, and clear the subjects earlier versions saved there ([#426](https://github.com/fluxmailai/fluxmail/pull/426))
+
+### Added
+
+- [CLI] Print a message on standard error when a send or forward ends `uncertain`: a retry with the same idempotency key won't send again, so check the Sent folder or the recipient before using a new key. Standard output and the exit code don't change ([#427](https://github.com/fluxmailai/fluxmail/pull/427))
+
+### Fixed
+
+- [MCP / CLI / REST] Accept the next page of an email list or search when `includeSnippet` changes between pages. Fluxmail refused it as an invalid or expired page token, and the refusal now says what a page token is tied to ([#448](https://github.com/fluxmailai/fluxmail/pull/448))
+- [MCP / CLI / REST] Say that an IMAP or SMTP server's certificate has expired and that whoever runs the server has to renew it, instead of saying that the mail provider couldn't complete the request ([#432](https://github.com/fluxmailai/fluxmail/pull/432))
+- [MCP / CLI / REST] Report an IMAP or SMTP server that accepts a TLS connection but doesn't send its greeting in time as a connection timeout. Fluxmail said the security mode didn't match the port ([#442](https://github.com/fluxmailai/fluxmail/pull/442))
+
 ## [0.36.0] - 2026-12-14
 
 ### Changed
@@ -753,7 +771,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.0...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -801,3 +819,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.35.1]: https://github.com/fluxmailai/fluxmail/compare/v0.35.0...v0.35.1
 [0.35.2]: https://github.com/fluxmailai/fluxmail/compare/v0.35.1...v0.35.2
 [0.36.0]: https://github.com/fluxmailai/fluxmail/compare/v0.35.2...v0.36.0
+[0.37.0]: https://github.com/fluxmailai/fluxmail/compare/v0.36.0...v0.37.0
