@@ -9,7 +9,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 ### Changed
 
 - [MCP / REST] Record in anonymous telemetry the mailbox type on successful operations, whether an email list or search reached the end of its results, and a fixed reason for six kinds of refused request, such as an expired page token ([#427](https://github.com/fluxmailai/fluxmail/pull/427))
-- [MCP / CLI / REST] Send at most 10 anonymous telemetry events an hour for the same failed operation and error code. Fluxmail counts the rest in `telemetry.repeats.json` in the data directory and sends the count with the next event ([#427](https://github.com/fluxmailai/fluxmail/pull/427))
+- [MCP / CLI / REST] Send at most 10 anonymous telemetry events an hour for the same failed operation and error code. Fluxmail counts the rest in `telemetry.repeats.json` in the data directory and sends the count with the first event for that failure after the hour ends ([#427](https://github.com/fluxmailai/fluxmail/pull/427))
 - Stop saving IMAP message subjects in Fluxmail's database, and clear the subjects earlier versions saved there ([#426](https://github.com/fluxmailai/fluxmail/pull/426))
 
 ### Added
