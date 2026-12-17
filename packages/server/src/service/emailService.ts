@@ -50,7 +50,7 @@ import {
   sendConfirmationKeyContentHash,
   sendConfirmationMatchHash,
 } from '@fluxmail/core/mcp';
-import { SearchCursorCodec } from '@fluxmail/core/search-cursor';
+import { INVALID_SEARCH_PAGE_TOKEN_MESSAGE, SearchCursorCodec } from '@fluxmail/core/search-cursor';
 import type { AccountRegistry } from '../accounts/registry.js';
 import { assertWithinQuota, checkLicenseState, type Entitlements } from '../licensing/entitlements.js';
 import type { FluxmailDb } from '../storage/db.js';
@@ -385,10 +385,7 @@ export class EmailService {
     this.cursorSecret = cursorSecret ?? randomBytes(32);
     this.cursorCodec = new SearchCursorCodec(this.cursorSecret, {
       invalidCursor: () =>
-        tagInvalidRequest(
-          new ClientInputError('invalid_request', 'Invalid or expired search page token.'),
-          'page_token',
-        ),
+        tagInvalidRequest(new ClientInputError('invalid_request', INVALID_SEARCH_PAGE_TOKEN_MESSAGE), 'page_token'),
     });
   }
 
@@ -755,7 +752,6 @@ export class EmailService {
               provider: account.provider,
               query,
               pageSize,
-              ...(page.includeSnippet !== undefined ? { includeSnippet: page.includeSnippet } : {}),
               ...(page.includeSearchContext !== undefined ? { includeSearchContext: page.includeSearchContext } : {}),
             })
           : undefined;
@@ -796,7 +792,6 @@ export class EmailService {
                   provider: account.provider,
                   query,
                   pageSize,
-                  ...(page.includeSnippet !== undefined ? { includeSnippet: page.includeSnippet } : {}),
                   ...(page.includeSearchContext !== undefined
                     ? { includeSearchContext: page.includeSearchContext }
                     : {}),

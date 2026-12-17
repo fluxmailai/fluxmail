@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SearchCursorCodec, emailQueryHash } from '../src/searchCursor.js';
+import { createHmac, hkdfSync } from 'node:crypto';
+import { INVALID_SEARCH_PAGE_TOKEN_MESSAGE, SearchCursorCodec, emailQueryHash } from '../src/searchCursor.js';
 
 const binding = {
   accountId: 'acct_1',
@@ -29,10 +30,41 @@ describe('SearchCursorCodec', () => {
       { ...binding, provider: 'outlook' as const },
       { ...binding, query: { ...binding.query, read: true } },
       { ...binding, pageSize: 50 },
-      { ...binding, includeSnippet: false },
       { ...binding, includeSearchContext: false },
     ]) {
       expect(() => codec.decode(token, changed, 2_000)).toThrow(/Invalid or expired/);
+    }
+  });
+
+  it('lets previews change between pages, also for tokens that still bind them', () => {
+    const codec = new SearchCursorCodec(Buffer.alloc(32, 1));
+    const token = codec.encode({ ...binding, providerToken: 'next' }, 1_000);
+    const { includeSnippet: _includeSnippet, ...withoutPreviews } = binding;
+    for (const changed of [{ ...binding, includeSnippet: false }, withoutPreviews]) {
+      expect(codec.decode(token, changed, 2_000)).toBe('next');
+    }
+
+    // Tokens issued before previews left the binding carry includeSnippet in their payload.
+    const key = Buffer.from(
+      hkdfSync('sha256', Buffer.alloc(32, 1), Buffer.alloc(0), 'fluxmail/search-page-token/v1', 32),
+    );
+    const payload = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        accountId: binding.accountId,
+        provider: binding.provider,
+        queryHash: emailQueryHash(binding.query),
+        pageSize: binding.pageSize,
+        includeSnippet: true,
+        includeSearchContext: true,
+        providerToken: 'earlier',
+        issuedAt: 1_000,
+        expiresAt: 1_000 + 60 * 60 * 1_000,
+      }),
+    ).toString('base64url');
+    const earlier = `${payload}.${createHmac('sha256', key).update(payload).digest('base64url')}`;
+    for (const changed of [binding, { ...binding, includeSnippet: false }, withoutPreviews]) {
+      expect(codec.decode(earlier, changed, 2_000)).toBe('earlier');
     }
   });
 
@@ -71,7 +103,7 @@ describe('SearchCursorCodec', () => {
     const codec = new SearchCursorCodec(Buffer.alloc(32, 1), { invalidCursor: () => new InvalidCursor('bad') });
     expect(() => codec.decode('not-a-token', binding, 2_000)).toThrow(InvalidCursor);
     expect(() => new SearchCursorCodec(Buffer.alloc(32, 1)).decode('not-a-token', binding, 2_000)).toThrow(
-      expect.objectContaining({ code: 'invalid_request', message: 'Invalid or expired search page token.' }),
+      expect.objectContaining({ code: 'invalid_request', message: INVALID_SEARCH_PAGE_TOKEN_MESSAGE }),
     );
   });
 

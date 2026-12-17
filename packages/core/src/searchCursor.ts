@@ -13,12 +13,21 @@ interface SearchCursorPayload {
   provider: Provider;
   queryHash: string;
   pageSize: number;
+  /** Set only by tokens issued before previews stopped being part of the binding. */
   includeSnippet?: boolean;
   includeSearchContext?: boolean;
   providerToken: string;
   issuedAt: number;
   expiresAt: number;
 }
+
+/**
+ * The refusal for a page token that is malformed, expired, forged or bound to another search.
+ * Agents often change an argument between pages, so it says which arguments a token needs and how
+ * to start over.
+ */
+export const INVALID_SEARCH_PAGE_TOKEN_MESSAGE =
+  'Invalid or expired search page token. A page token works only with the account, query, page size and search context setting of the call that returned it. Repeat that call with the page token, or start again without one.';
 
 export interface SearchCursorOptions {
   /** The error for a token that is malformed, expired, forged or bound to another search. */
@@ -40,7 +49,9 @@ export function emailQueryHash(query: EmailQuery): string {
  * Node only, so it ships as `@fluxmail/core/search-cursor` instead of the root export.
  *
  * Wraps a provider's page token in a signed, expiring cursor bound to the account, query and
- * page options, so a token can't be replayed against a different search.
+ * page options, so a token can't be replayed against a different search. Previews
+ * (`includeSnippet`) are not bound: they don't change which messages a page holds, and no
+ * provider's own token depends on them, so an agent may change them between pages.
  */
 export class SearchCursorCodec {
   private readonly key: Buffer;
@@ -49,7 +60,7 @@ export class SearchCursorCodec {
   constructor(secret: Buffer, options: SearchCursorOptions = {}) {
     this.key = Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), HKDF_CONTEXT, 32));
     this.invalidCursor =
-      options.invalidCursor ?? (() => new EmailError('invalid_request', 'Invalid or expired search page token.'));
+      options.invalidCursor ?? (() => new EmailError('invalid_request', INVALID_SEARCH_PAGE_TOKEN_MESSAGE));
   }
 
   encode(
@@ -58,6 +69,7 @@ export class SearchCursorCodec {
       provider: Provider;
       query: EmailQuery;
       pageSize: number;
+      /** @deprecated Ignored: previews are not part of a token's binding. */
       includeSnippet?: boolean;
       includeSearchContext?: boolean;
       providerToken: string;
@@ -70,7 +82,6 @@ export class SearchCursorCodec {
       provider: binding.provider,
       queryHash: emailQueryHash(binding.query),
       pageSize: binding.pageSize,
-      ...(binding.includeSnippet !== undefined ? { includeSnippet: binding.includeSnippet } : {}),
       ...(binding.includeSearchContext ? { includeSearchContext: true } : {}),
       providerToken: binding.providerToken,
       issuedAt: now,
@@ -92,6 +103,7 @@ export class SearchCursorCodec {
       provider: Provider;
       query: EmailQuery;
       pageSize: number;
+      /** @deprecated Ignored: previews are not part of a token's binding. */
       includeSnippet?: boolean;
       includeSearchContext?: boolean;
     },
@@ -148,7 +160,6 @@ export class SearchCursorCodec {
       payload.provider !== binding.provider ||
       payload.queryHash !== emailQueryHash(binding.query) ||
       payload.pageSize !== binding.pageSize ||
-      payload.includeSnippet !== binding.includeSnippet ||
       (payload.includeSearchContext ?? false) !== (binding.includeSearchContext ?? false)
     ) {
       throw this.invalidCursor();

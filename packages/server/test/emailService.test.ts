@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EmailError, type Message, type SearchCapabilities } from '@fluxmail/core';
+import { INVALID_SEARCH_PAGE_TOKEN_MESSAGE } from '@fluxmail/core/search-cursor';
 import { EmailService, resolveSendAt, SENDER_NAME_TIMEOUT_MS } from '../src/service/emailService.js';
 import { DeliveryCoordinator } from '../src/service/deliveryCoordinator.js';
 import { ClientInputError, publicError } from '../src/service/publicErrors.js';
@@ -1677,7 +1678,7 @@ describe('EmailService search pagination', () => {
     const listMessages = vi
       .fn()
       .mockResolvedValueOnce({ items: [], nextPageToken: 'provider-page-2', exhausted: false })
-      .mockResolvedValueOnce({ items: [], exhausted: true });
+      .mockResolvedValue({ items: [], exhausted: true });
     const account = {
       id: 'acct_1',
       provider: 'gmail' as const,
@@ -1715,15 +1716,27 @@ describe('EmailService search pagination', () => {
       expect.objectContaining({ pageSize: 10, pageToken: 'provider-page-2' }),
     );
 
+    // Previews don't change which messages a page holds, so the next page may ask for them differently.
+    await service.listMessages(
+      account.id,
+      { text: 'quarterly report' },
+      { pageSize: 10, pageToken: first.nextPageToken, includeSnippet: false },
+    );
+    expect(listMessages).toHaveBeenNthCalledWith(
+      3,
+      { text: 'quarterly report' },
+      expect.objectContaining({ pageSize: 10, pageToken: 'provider-page-2', includeSnippet: false }),
+    );
+
     const tampered = await service
       .listMessages(account.id, { text: 'quarterly report' }, { pageSize: 10, pageToken: `${first.nextPageToken}x` })
       .catch((error: unknown) => error);
     expect(tampered).toBeInstanceOf(ClientInputError);
     expect(publicError(tampered, 'request_1')).toMatchObject({
       code: 'invalid_request',
-      message: 'Invalid or expired search page token.',
+      message: INVALID_SEARCH_PAGE_TOKEN_MESSAGE,
     });
-    expect(listMessages).toHaveBeenCalledTimes(2);
+    expect(listMessages).toHaveBeenCalledTimes(3);
   });
 
   it('reports invalid list filters before opening the mailbox', async () => {
