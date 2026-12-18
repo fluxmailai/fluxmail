@@ -259,6 +259,8 @@ export class RestMailBackend implements MailBackend {
     return this.client.jsonEnvelope(
       accountPath(accountId, '/send'),
       jsonRequest(request, { 'idempotency-key': idempotencyKey }),
+      true,
+      { delivery: true },
     );
   }
 
@@ -275,6 +277,8 @@ export class RestMailBackend implements MailBackend {
     return this.client.jsonEnvelope(
       accountPath(accountId, `/messages/${encodeURIComponent(messageId)}/forward`),
       jsonRequest(request, { 'idempotency-key': idempotencyKey }),
+      true,
+      { delivery: true },
     );
   }
 

@@ -24,6 +24,7 @@ import {
 } from '../src/cliInstances.js';
 import { IMAP_CONNECTION_TEST_TIMEOUT_MS } from '../src/accounts/registry.js';
 import { cloudFetch } from '../src/cliCloudAuth.js';
+import { RestMailBackend } from '../src/cliMailBackend.js';
 import { createContext } from '../src/context.js';
 import { SEARCH_HARD_DEADLINE_MS } from '../src/service/emailService.js';
 import { failureProperties, getTelemetry } from '../src/telemetry.js';
@@ -408,10 +409,11 @@ describe('CLI instance profiles', () => {
     }
   });
 
-  it('waits past the deadline for a local send and returns its outcome', async () => {
+  /** A local instance whose IMAP send waits until the test settles it. */
+  async function slowLocalSend(seed: string) {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-cli-local-send-'));
     vi.stubEnv('FLUXMAIL_DATA_DIR', dataDir);
-    vi.stubEnv('FLUXMAIL_ENCRYPTION_KEY', '99'.repeat(32));
+    vi.stubEnv('FLUXMAIL_ENCRYPTION_KEY', seed.repeat(32));
     vi.stubEnv('FLUXMAIL_TELEMETRY', '0');
     const setupContext = createContext();
     const setup = await setupInitialAdmin(setupContext.db, {
@@ -430,16 +432,18 @@ describe('CLI instance profiles', () => {
       setup.member.id,
     );
     (setupContext.db as unknown as { $client: { close(): void } }).$client.close();
-    let release!: () => void;
-    const pending = new Promise<{ id: string; threadId: string }>((resolve) => {
-      release = () => resolve({ id: 'im_sent', threadId: 'ith_sent' });
+    let settle!: (outcome: 'sent' | 'dropped') => void;
+    const pending = new Promise<{ id: string; threadId: string }>((resolve, reject) => {
+      settle = (outcome) =>
+        outcome === 'sent'
+          ? resolve({ id: 'im_sent', threadId: 'ith_sent' })
+          : reject(new EmailError('provider_unavailable', 'The connection closed after the message data.'));
     });
     const send = vi.spyOn(ImapProvider.prototype, 'send').mockImplementation(() => pending);
     vi.spyOn(ImapProvider.prototype, 'close').mockResolvedValue();
     const client = new InstanceClient('local', { kind: 'local' }, setup.session.token);
-    setRequestDeadlineMs(1_000);
-    try {
-      const outcome = client.jsonEnvelope<{ status: string }>(
+    const deliver = () =>
+      client.jsonEnvelope<{ status: string }>(
         `/api/v1/accounts/${encodeURIComponent(account.id)}/send`,
         {
           method: 'POST',
@@ -450,18 +454,63 @@ describe('CLI instance profiles', () => {
             body: { text: 'Still sending' },
           }),
         },
+        true,
+        { delivery: true },
       );
+    return { send, settle, deliver };
+  }
+
+  it.each([
+    ['sent', 'succeeded'],
+    ['dropped', 'uncertain'],
+  ] as const)('waits past the default deadline for a local send that ends %s', async (outcome, status) => {
+    const { send, settle, deliver } = await slowLocalSend(outcome === 'sent' ? '99' : 'aa');
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(1_000));
+    try {
+      const result = deliver();
       let settled = false;
-      void outcome.finally(() => (settled = true)).catch(() => undefined);
+      void result.finally(() => (settled = true)).catch(() => undefined);
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       expect(settled).toBe(false);
-      release();
-      await expect(outcome).resolves.toMatchObject({ data: { status: 'succeeded' } });
+      settle(outcome);
+      await expect(result).resolves.toMatchObject({ data: { status } });
     } finally {
-      release();
+      settle('sent');
+    }
+  });
+
+  it('stops waiting for a local send at a --timeout the user set', async () => {
+    const { send, settle, deliver } = await slowLocalSend('bb');
+    setRequestDeadlineMs(1_000);
+    try {
+      const result = deliver();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await expect(result).rejects.toMatchObject({ code: 'request_timeout' });
+    } finally {
+      settle('sent');
       setRequestDeadlineMs(undefined);
     }
+  });
+
+  it('marks sends and forwards as deliveries and nothing else', async () => {
+    const jsonEnvelope = vi
+      .spyOn(InstanceClient.prototype, 'jsonEnvelope')
+      .mockResolvedValue({ data: { status: 'succeeded' } });
+    const mail = new RestMailBackend(new InstanceClient('local', { kind: 'local' }, 'fms_secret'));
+
+    await mail.send('acct_1', { subject: 'Hi' }, 'key-1');
+    await mail.forward('acct_1', 'msg_1', { to: [] }, 'key-2');
+    await mail.previewSend('acct_1', { subject: 'Hi' });
+    await mail.deliveryStatus('acct_1', 'dop_1');
+
+    expect(jsonEnvelope.mock.calls.map((call) => call[3])).toEqual([
+      { delivery: true },
+      { delivery: true },
+      undefined,
+      undefined,
+    ]);
   });
 
   it('records a local request in process so one action is not counted twice', async () => {

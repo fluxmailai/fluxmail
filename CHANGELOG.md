@@ -6,7 +6,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ### Fixed
 
-- [CLI] Wait for a send or forward on a local instance to finish and print its result. Before, the command reported `request_timeout` once the request deadline passed, then kept running until the message went out or failed ([#453](https://github.com/fluxmailai/fluxmail/pull/453))
+- [CLI] Without `--timeout`, wait for a send or forward on a local instance to finish and print its result. Before, the command reported `request_timeout` once the request deadline passed, then kept running until the message went out or failed ([#453](https://github.com/fluxmailai/fluxmail/pull/453))
 
 ## [0.37.0] - 2026-12-17
 

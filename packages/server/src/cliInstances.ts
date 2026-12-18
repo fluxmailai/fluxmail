@@ -509,6 +509,15 @@ export function clearSessionToken(instanceName: string): void {
   saveCredentials(credentials);
 }
 
+/** Options for one instance request. */
+export interface InstanceRequestOptions {
+  /**
+   * The request sends or forwards a message. On a local instance it then waits for the delivery's outcome,
+   * unless --timeout was given.
+   */
+  delivery?: boolean;
+}
+
 export class InstanceClient {
   constructor(
     readonly name: string,
@@ -516,7 +525,12 @@ export class InstanceClient {
     private readonly token?: string,
   ) {}
 
-  async request(pathname: string, init: RequestInit = {}, authenticated = true): Promise<Response> {
+  async request(
+    pathname: string,
+    init: RequestInit = {},
+    authenticated = true,
+    options: InstanceRequestOptions = {},
+  ): Promise<Response> {
     const deadline = AbortSignal.timeout(currentRequestDeadlineMs());
     const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
     if (signal.aborted) throw requestTimeoutError();
@@ -526,10 +540,10 @@ export class InstanceClient {
       headers.set('authorization', `Bearer ${this.token}`);
     }
     if (this.profile.kind === 'local') {
-      // A send or forward, which carries an idempotency key, runs in this process. It goes on after the
-      // deadline and keeps the process open until it ends, so the command waits for its outcome instead of
-      // reporting a timeout that can't say whether the message went out.
-      const localDeadline = headers.has('idempotency-key') ? undefined : deadline;
+      // A send or forward runs in this process. It goes on after the deadline and keeps the process open
+      // until it ends, so without --timeout the command waits for its outcome instead of reporting a
+      // timeout that can't say whether the message went out.
+      const localDeadline = options.delivery && requestDeadlineMs === undefined ? undefined : deadline;
       const localSignal = localDeadline ? signal : (init.signal ?? undefined);
       const context = createContext();
       const recorder = localFailureRecorder();
@@ -607,8 +621,13 @@ export class InstanceClient {
     return (await this.jsonEnvelope<T>(pathname, init, authenticated)).data;
   }
 
-  async jsonEnvelope<T>(pathname: string, init: RequestInit = {}, authenticated = true): Promise<ApiEnvelope<T>> {
-    const response = await this.request(pathname, init, authenticated);
+  async jsonEnvelope<T>(
+    pathname: string,
+    init: RequestInit = {},
+    authenticated = true,
+    options: InstanceRequestOptions = {},
+  ): Promise<ApiEnvelope<T>> {
+    const response = await this.request(pathname, init, authenticated, options);
     let body: {
       data?: T;
       meta?: Record<string, unknown>;
