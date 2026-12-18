@@ -833,7 +833,7 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
     .option('--format <format>', 'Output format: json, table, or ndjson', 'json')
     .option(
       '--timeout <seconds>',
-      'Request deadline in seconds, 1 to 300 (default: 45; mail commands on Fluxmail Cloud: 105)',
+      'Request deadline in seconds, 1 to 300 (default: 45; mail commands on Fluxmail Cloud: 105). A send or forward on a local instance runs until it finishes',
     )
     .option('--no-update-notifier', 'Skip the automatic update check for this command')
     .version(VERSION, '-v, --version');

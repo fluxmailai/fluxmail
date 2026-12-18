@@ -408,6 +408,62 @@ describe('CLI instance profiles', () => {
     }
   });
 
+  it('waits past the deadline for a local send and returns its outcome', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-cli-local-send-'));
+    vi.stubEnv('FLUXMAIL_DATA_DIR', dataDir);
+    vi.stubEnv('FLUXMAIL_ENCRYPTION_KEY', '99'.repeat(32));
+    vi.stubEnv('FLUXMAIL_TELEMETRY', '0');
+    const setupContext = createContext();
+    const setup = await setupInitialAdmin(setupContext.db, {
+      name: 'Local Owner',
+      email: 'local@example.com',
+      password: 'River42!',
+    });
+    const account = setupContext.registry.addImapAccount(
+      'local@example.com',
+      {
+        imap: { host: 'imap.example.com', port: 993, security: 'tls', user: 'local', password: 'private' },
+        smtp: { host: 'smtp.example.com', port: 465, security: 'tls', user: 'local', password: 'private' },
+        saveSent: false,
+      },
+      undefined,
+      setup.member.id,
+    );
+    (setupContext.db as unknown as { $client: { close(): void } }).$client.close();
+    let release!: () => void;
+    const pending = new Promise<{ id: string; threadId: string }>((resolve) => {
+      release = () => resolve({ id: 'im_sent', threadId: 'ith_sent' });
+    });
+    const send = vi.spyOn(ImapProvider.prototype, 'send').mockImplementation(() => pending);
+    vi.spyOn(ImapProvider.prototype, 'close').mockResolvedValue();
+    const client = new InstanceClient('local', { kind: 'local' }, setup.session.token);
+    setRequestDeadlineMs(1_000);
+    try {
+      const outcome = client.jsonEnvelope<{ status: string }>(
+        `/api/v1/accounts/${encodeURIComponent(account.id)}/send`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'idempotency-key': 'slow-send' },
+          body: JSON.stringify({
+            to: [{ email: 'friend@example.com' }],
+            subject: 'Slow',
+            body: { text: 'Still sending' },
+          }),
+        },
+      );
+      let settled = false;
+      void outcome.finally(() => (settled = true)).catch(() => undefined);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(settled).toBe(false);
+      release();
+      await expect(outcome).resolves.toMatchObject({ data: { status: 'succeeded' } });
+    } finally {
+      release();
+      setRequestDeadlineMs(undefined);
+    }
+  });
+
   it('records a local request in process so one action is not counted twice', async () => {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'fluxmail-cli-local-telemetry-'));
     vi.stubEnv('FLUXMAIL_DATA_DIR', dataDir);
