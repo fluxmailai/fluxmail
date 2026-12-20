@@ -172,7 +172,7 @@ Run it from a checkout of the release commit. `pnpm release error-floor` checks 
 
 ```bash
 rules="$(mktemp)"
-posthog-cli api call --json error-tracking-suppression-rules-list '{"limit":200}' > "$rules"
+hog api call -o json error-tracking-suppression-rules-list '{"limit":200}' > "$rules"
 pnpm --silent release error-floor --version <version> --rules "$rules" > "$rules.plan"
 cat "$rules.plan"
 ```
@@ -181,10 +181,10 @@ If `action` is `update`, send its `payload` with a dry run, then apply it:
 
 ```bash
 payload="$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).payload))' "$rules.plan")"
-posthog-cli api call --dry-run error-tracking-suppression-rules-update "$payload"
-posthog-cli api call --confirm error-tracking-suppression-rules-update "$payload"
+hog api call --dry-run error-tracking-suppression-rules-update "$payload"
+hog api call --confirm error-tracking-suppression-rules-update "$payload"
 ```
 
-If the command fails, don't edit the rule by hand; report the error. If `posthog-cli` is missing or not signed in, tell the user the floor wasn't raised.
+If the command fails, don't edit the rule by hand; report the error. If `hog` is missing or not signed in, tell the user the floor wasn't raised.
 
 Finish with the version, release SHA, pull request, workflow, GitHub Release, package destinations, the error-report floor, and any skipped or manually verified checks.
