@@ -84,7 +84,7 @@
     "commander": "^15.1.0",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.23",
-    "imapflow": "^2.12.2",
+    "imapflow": "^2.12.4",
     "mime-types": "^3.0.2",
     "nodemailer": "^10.6.4",
     "postal-mime": "^4.2.1",
