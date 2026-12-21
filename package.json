@@ -8,7 +8,7 @@
   "engines": {
     "node": ">=22.22.0"
   },
-  "packageManager": "pnpm@12.27.0",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "pnpm -r build && tsc -p test/fixtures/tsconfig.json",
     "lint": "node scripts/lint.mjs",
@@ -40,12 +40,12 @@
   "devDependencies": {
     "@anthropic-ai/mcpb": "2.1.2",
     "@modelcontextprotocol/client": "2.4.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "commander": "^15.1.0",
-    "oxfmt": "^0.81.0",
+    "oxfmt": "^0.82.0",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2009",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
