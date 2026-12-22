@@ -66,6 +66,7 @@ function attachmentProvider(size: number, chunks: Buffer[], encoding = 'binary')
   const fake = {
     usable: true,
     mailbox: { uidValidity: 1n },
+    off: vi.fn(),
     on: vi.fn(),
     connect: vi.fn().mockResolvedValue(undefined),
     close: vi.fn(),
@@ -387,6 +388,7 @@ describe('ImapProvider message content that disappears mid-read', () => {
       usable: true,
       mailbox: { path: 'Drafts', uidValidity: 1n } as false | { path: string; uidValidity: bigint },
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn((event: string, handler: (error: Error) => void) => {
         if (event === 'error') errorHandlers.push(handler);
       }),
@@ -638,6 +640,7 @@ describe('ImapProvider safe folder fallbacks', () => {
     const fake = {
       usable: true,
       capabilities: new Map([['X-GM-EXT-1', true]]),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -685,6 +688,7 @@ describe('ImapProvider safe folder fallbacks', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -738,6 +742,7 @@ describe('ImapProvider safe folder fallbacks', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -779,6 +784,7 @@ describe('ImapProvider safe folder fallbacks', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -814,6 +820,7 @@ describe('ImapProvider safe folder fallbacks', () => {
     const fake = {
       usable: true,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -866,6 +873,7 @@ describe('ImapProvider safe folder fallbacks', () => {
     const fake = {
       usable: true,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -897,6 +905,7 @@ describe('ImapProvider safe folder fallbacks', () => {
     const fake = {
       usable: true,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -948,6 +957,7 @@ describe('ImapProvider safe folder fallbacks', () => {
         usable: true,
         mailbox: false,
         capabilities: new Map(),
+        off: vi.fn(),
         on: vi.fn(),
         connect: vi.fn(),
         close: vi.fn(),
@@ -982,6 +992,7 @@ describe('ImapProvider safe folder fallbacks', () => {
     const fake = {
       usable: true,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -1015,6 +1026,7 @@ describe('ImapProvider safe folder fallbacks', () => {
     const fake = {
       usable: true,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -1062,6 +1074,7 @@ describe('ImapProvider safe folder fallbacks', () => {
     const clients = [0, 1].map(() => ({
       usable: true,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -1115,6 +1128,7 @@ describe('ImapProvider safe folder fallbacks', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -1168,6 +1182,7 @@ describe('ImapProvider connection and pagination state', () => {
   it('force-closes a connected IMAP client without waiting for logout', async () => {
     const fake = {
       usable: true,
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn().mockResolvedValue(undefined),
       close: vi.fn(),
@@ -1199,6 +1214,7 @@ describe('ImapProvider connection and pagination state', () => {
     });
     const fake = {
       usable: false,
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(() => pendingConnect),
       close: vi.fn(),
@@ -1232,6 +1248,7 @@ describe('ImapProvider connection and pagination state', () => {
     const fake = {
       usable: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(async () => {
         await connected;
@@ -1263,6 +1280,7 @@ describe('ImapProvider connection and pagination state', () => {
     let rejectConnect!: (error: Error) => void;
     const fake = {
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(
         () =>
@@ -1304,6 +1322,7 @@ describe('ImapProvider connection and pagination state', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -2900,6 +2919,7 @@ describe('ImapProvider reply threading', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -2986,6 +3006,7 @@ describe('ImapProvider reply threading', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -3052,6 +3073,7 @@ describe('ImapProvider reply threading', () => {
       usable: true,
       mailbox: false as false | { path: string; uidValidity: bigint },
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -3116,6 +3138,7 @@ describe('ImapProvider reply threading', () => {
       usable: true,
       mailbox: false as false | { path: string; uidValidity: bigint },
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -3229,6 +3252,7 @@ describe('ImapProvider reply threading', () => {
         usable: true,
         mailbox: false as false | { path: string; uidValidity: bigint },
         capabilities: new Map(),
+        off: vi.fn(),
         on: vi.fn(),
         connect: vi.fn(),
         close: vi.fn(),
@@ -3454,6 +3478,7 @@ describe('ImapProvider reply threading', () => {
       usable: true,
       mailbox: false,
       capabilities: new Map(),
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -3608,6 +3633,7 @@ describe('ImapProvider folder creation', () => {
       mailbox: false,
       capabilities: new Map(),
       namespace: options.namespace ?? { prefix: '', delimiter },
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -4008,6 +4034,7 @@ describe('ImapProvider folder deletion', () => {
       mailbox: false,
       capabilities: new Map(),
       namespace: { prefix: options.prefix ?? '', delimiter },
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -4403,6 +4430,7 @@ describe('ImapProvider folder renaming', () => {
       mailbox: false,
       capabilities: new Map(),
       namespace: { prefix: options.prefix ?? '', delimiter },
+      off: vi.fn(),
       on: vi.fn(),
       connect: vi.fn(),
       close: vi.fn(),
@@ -4940,6 +4968,7 @@ describe('greeting timeouts', () => {
             .mockRejectedValue(Object.assign(new Error('Failed to receive greeting'), { code: 'GREETING_TIMEOUT' }))
         : vi.fn().mockResolvedValue(undefined),
       close: vi.fn(),
+      off: vi.fn(),
       on: vi.fn(),
       list: vi.fn().mockResolvedValue([folder('INBOX'), folder('Sent')]),
     };

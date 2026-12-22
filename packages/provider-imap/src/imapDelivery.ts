@@ -194,6 +194,7 @@ export abstract class ImapDelivery extends ImapThreads {
     await this.withMailbox(location.mailboxPath, async (client) => {
       const stale = new Set([currentUid]);
       if (messageId) {
+        // The new copy is already saved. When this search is refused, only the copy that was read is deleted.
         const copies = await imapStep('search', () =>
           client.search({ header: { 'Message-ID': messageId } }, { uid: true }),
         );

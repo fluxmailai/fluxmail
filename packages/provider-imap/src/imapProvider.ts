@@ -20,6 +20,7 @@ import type { ImapMessageLocation } from './types.js';
 import { POSTAL_OPTIONS } from './limits.js';
 import { attachmentDisposition } from './imapMessages.js';
 import { ImapDelivery } from './imapDelivery.js';
+import type { SearchRefusedError } from './searchWindows.js';
 
 function findStructurePart(
   structure: MessageStructureObject | undefined,
@@ -201,9 +202,12 @@ export class ImapProvider extends ImapDelivery implements EmailProvider {
     destination: string | undefined,
   ): Promise<void> {
     let moved = false;
+    let refused: SearchRefusedError | undefined;
     for (const [path, stored] of groups) {
       try {
-        if ((await this.changeGroup(path, stored, action, destination)) && destination !== undefined) moved = true;
+        const group = await this.changeGroup(path, stored, action, destination);
+        if (group.changed && destination !== undefined) moved = true;
+        refused ??= group.refused;
       } catch (error) {
         // The caller tries each message again after a not_found, which only holds before any mail moved: a
         // move without UIDPLUS forgets where the moved messages went, so they would come back not found.
@@ -212,6 +216,8 @@ export class ImapProvider extends ImapDelivery implements EmailProvider {
         throw error;
       }
     }
+    // A message the server refused to look for doesn't stop the change to the others.
+    if (refused) throw refused;
   }
 
   private async changeGroup(
@@ -219,36 +225,46 @@ export class ImapProvider extends ImapDelivery implements EmailProvider {
     stored: ImapMessageLocation[],
     action: ModifyAction,
     destination: string | undefined,
-  ): Promise<boolean> {
+  ): Promise<{ changed: boolean; refused?: SearchRefusedError }> {
     return this.withCurrentMailbox(path, async (client, uidValidity) => {
-      const group = await this.currentLocations(client, stored, uidValidity);
+      const { current, refused } = await this.currentLocations(client, stored, uidValidity);
       // Nothing is left to change for messages another mail app deleted.
-      if (!group.length) return false;
-      const uids = group.map((location) => location.uid);
-      if (action === 'markRead') await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
-      else if (action === 'markUnread') await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
-      else if (action === 'star') await client.messageFlagsAdd(uids, ['\\Flagged'], { uid: true });
-      else if (action === 'unstar') await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
-      else if (action === 'delete') {
-        await client.messageDelete(uids, { uid: true });
-        await Promise.all(group.map((location) => this.options.store.remove(location.id)));
-      } else if (destination !== undefined) {
-        if (destination === path) return false;
-        const moved = await client.messageMove(uids, destination, { uid: true });
-        if (moved && moved.uidMap && moved.uidValidity) {
-          const uidValidity = moved.uidValidity.toString();
-          await this.saveLocations(
-            group.flatMap((location) => {
-              const uid = moved.uidMap!.get(location.uid);
-              return uid ? [{ ...location, mailboxPath: destination, uidValidity, uid }] : [];
-            }),
-          );
-        } else {
-          await Promise.all(group.map((location) => this.options.store.remove(location.id)));
-        }
-      }
-      return true;
+      const changed = current.length > 0 && (await this.changeMessages(client, path, current, action, destination));
+      return { changed, ...(refused ? { refused } : {}) };
     });
+  }
+
+  private async changeMessages(
+    client: ImapFlow,
+    path: string,
+    group: ImapMessageLocation[],
+    action: ModifyAction,
+    destination: string | undefined,
+  ): Promise<boolean> {
+    const uids = group.map((location) => location.uid);
+    if (action === 'markRead') await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
+    else if (action === 'markUnread') await client.messageFlagsRemove(uids, ['\\Seen'], { uid: true });
+    else if (action === 'star') await client.messageFlagsAdd(uids, ['\\Flagged'], { uid: true });
+    else if (action === 'unstar') await client.messageFlagsRemove(uids, ['\\Flagged'], { uid: true });
+    else if (action === 'delete') {
+      await client.messageDelete(uids, { uid: true });
+      await Promise.all(group.map((location) => this.options.store.remove(location.id)));
+    } else if (destination !== undefined) {
+      if (destination === path) return false;
+      const moved = await client.messageMove(uids, destination, { uid: true });
+      if (moved && moved.uidMap && moved.uidValidity) {
+        const uidValidity = moved.uidValidity.toString();
+        await this.saveLocations(
+          group.flatMap((location) => {
+            const uid = moved.uidMap!.get(location.uid);
+            return uid ? [{ ...location, mailboxPath: destination, uidValidity, uid }] : [];
+          }),
+        );
+      } else {
+        await Promise.all(group.map((location) => this.options.store.remove(location.id)));
+      }
+    }
+    return true;
   }
 
   async getAttachment(

@@ -18,7 +18,7 @@ import {
   isGone,
 } from './body.js';
 import { mapImapError } from './errors.js';
-import { untilDeadline } from './searchWindows.js';
+import { SearchRefusedError, searchUids, untilDeadline } from './searchWindows.js';
 import type { ImapMessageLocation } from './types.js';
 import { POSTAL_OPTIONS } from './limits.js';
 import { imapStep, justChecked } from './imapConnection.js';
@@ -603,11 +603,19 @@ export abstract class ImapMessages extends ImapFolders {
       const fetched = await imapStep('fetch', () => fetch(location.uid));
       if (fetched) return { location, fetched };
     }
-    const uid =
-      (await this.replacementUid(client, location, uidValidity, changed ? location.uid : undefined)) ??
-      (changed && sameValidity ? location.uid : undefined);
+    let refused: SearchRefusedError | undefined;
+    let uid: number | undefined;
+    try {
+      uid = await this.replacementUid(client, location, uidValidity, changed ? location.uid : undefined);
+    } catch (error) {
+      if (!(error instanceof SearchRefusedError)) throw error;
+      refused = error;
+    }
+    if (changed && sameValidity) uid ??= location.uid;
     const fetched = uid === undefined ? undefined : await imapStep('fetch', () => fetch(uid));
     if (uid === undefined || !fetched) {
+      // The message may be somewhere the server wouldn't look, so its stored location stays.
+      if (refused) throw refused;
       await this.options.store.remove(location.id);
       removed?.add(location.id);
       return undefined;
@@ -637,8 +645,8 @@ export abstract class ImapMessages extends ImapFolders {
   ): Promise<number | undefined> {
     const messageId = location.messageId;
     if (!messageId) return undefined;
-    const found = await imapStep('search', () => client.search({ header: { 'Message-ID': messageId } }, { uid: true }));
-    if (!found || !found.length) return undefined;
+    const found = await imapStep('search', () => searchUids(client, { header: { 'Message-ID': messageId } }));
+    if (!found.length) return undefined;
     const newest = [...found].sort((a, b) => b - a);
     const stored = this.options.store.findByLocations
       ? await this.options.store.findByLocations(location.mailboxPath, uidValidity, newest)
@@ -664,13 +672,17 @@ export abstract class ImapMessages extends ImapFolders {
     return current?.location;
   }
 
-  /** Stored messages as they are in the open folder now, leaving out ones that are gone. */
+  /**
+   * Stored messages as they are in the open folder now, leaving out ones that are gone. refused is set when the
+   * server refused to look for one of them, which is left out too.
+   */
   protected async currentLocations(
     client: ImapFlow,
     locations: ImapMessageLocation[],
     uidValidity: string,
-  ): Promise<ImapMessageLocation[]> {
+  ): Promise<{ current: ImapMessageLocation[]; refused?: SearchRefusedError }> {
     const listed = locations.filter((location) => location.uidValidity === uidValidity);
+    // A refused search lists none of them here, and each one is then looked up by its own FETCH below.
     const present = new Set(
       listed.length
         ? (await imapStep('search', () =>
@@ -679,15 +691,21 @@ export abstract class ImapMessages extends ImapFolders {
         : [],
     );
     const current: ImapMessageLocation[] = [];
+    let refused: SearchRefusedError | undefined;
     for (const location of locations) {
       if (location.uidValidity === uidValidity && present.has(location.uid)) {
         current.push(location);
         continue;
       }
-      const moved = await this.currentLocation(client, location, uidValidity);
-      if (moved) current.push(moved);
+      try {
+        const moved = await this.currentLocation(client, location, uidValidity);
+        if (moved) current.push(moved);
+      } catch (error) {
+        if (!(error instanceof SearchRefusedError)) throw error;
+        refused ??= error;
+      }
     }
-    return current;
+    return { current, ...(refused ? { refused } : {}) };
   }
 
   protected async fetchLocation(
