@@ -53,6 +53,8 @@ interface SlowServer {
   fetchMsPerMessage?: (uid: number) => number;
   /** How long the server takes to send each message's preview, one after another. It sends them at once without it. */
   previewMsPerMessage?: number | ((uid: number) => number);
+  /** Messages with quoted-printable text, whose previews take a fetch of their own. */
+  quotedPrintable?: number[];
   /** Drops the connection when this message's preview is asked for. */
   dropOnPreviewOf?: number;
   /**
@@ -71,6 +73,7 @@ async function startServer({
   msPerMessage,
   fetchMsPerMessage = () => 0,
   previewMsPerMessage = 0,
+  quotedPrintable = [],
   dropOnPreviewOf,
   searchCost = 'covered',
   dayOf = () => 1,
@@ -141,7 +144,7 @@ async function startServer({
               `* ${index + 1} FETCH (UID ${uid} FLAGS () ` +
               `INTERNALDATE "${String(dayOf(uid)).padStart(2, '0')}-Jan-2026 12:00:00 +0000" ` +
               `ENVELOPE (NIL "Invoice ${uid}" NIL NIL NIL NIL NIL NIL NIL "<${uid}@example.com>") ` +
-              `BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 1 1))\r\n`,
+              `BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "${quotedPrintable.includes(uid) ? 'QUOTED-PRINTABLE' : '7BIT'}" 1 1))\r\n`,
           );
           setTimeout(() => write(`${rows.join('')}${tag} OK done\r\n`), cost(uids, fetchMsPerMessage)).unref();
         } else if (command.startsWith('LOGOUT')) {
@@ -392,7 +395,7 @@ describe('IMAP list with previews on a server that sends message text slowly', (
 
     const page = await search({}, undefined, { includeSnippet: true });
 
-    expect(Date.now() - startedAt).toBeLessThan(7_000);
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
     expect(page.items.map((message) => message.subject)).toEqual(newest(10));
     // Previews that arrived in time stay on the page, and each missing one is reported.
     const previews = page.items.flatMap((message) => message.snippet ?? []);
@@ -476,21 +479,25 @@ describe('IMAP list with previews on a server that sends message text slowly', (
   }, 30_000);
 
   it("goes on below a page's first message when its search context never arrives", async () => {
+    // The search takes 7 seconds, so the message's text is asked for long after the soft deadline.
     const { search } = await slowProvider(
       {
-        messages: 60,
+        messages: 50,
         matches: [40, 50],
-        msPerMessage: 0,
+        msPerMessage: 140,
         previewMsPerMessage: (uid) => (uid === 50 ? 60_000 : 0),
       },
       { socketTimeoutMs: 15_000 },
     );
+    const startedAt = Date.now();
 
     const page = await search('invoice', undefined, { includeSearchContext: true });
 
     expect(page.items.map((message) => [message.subject, message.searchContext?.status])).toEqual([
       ['Invoice 50', 'unavailable'],
     ]);
+    // The page ends 5 seconds after asking, well inside the time a request has.
+    expect(Date.now() - startedAt).toBeLessThan(14_000);
     const next = await search('invoice', page.nextPageToken);
     expect(next.items.map((message) => message.subject)).toEqual(['Invoice 40']);
   }, 30_000);
@@ -548,6 +555,25 @@ describe('IMAP list with previews on a server that sends message text slowly', (
     expect(page.items.map((message) => message.snippet)).toEqual(
       Array.from({ length: 10 }, (_, index) => `Preview ${60 - index}`),
     );
+    expect(missing(page)).toBe(0);
+  }, 30_000);
+
+  it('gives a second preview fetch its own time past the soft deadline', async () => {
+    // The previews take two fetches. The second starts just before the soft deadline and answers 4 seconds after it.
+    const { search } = await slowProvider(
+      {
+        messages: 60,
+        matches: [59, 60],
+        quotedPrintable: [59],
+        msPerMessage: 0,
+        previewMsPerMessage: (uid) => (uid === 60 ? 1_200 : 4_500),
+      },
+      { socketTimeoutMs: 10_000 },
+    );
+
+    const page = await search('invoice', undefined, { includeSnippet: true });
+
+    expect(page.items.map((message) => message.snippet)).toEqual(['Preview 60', 'Preview 59']);
     expect(missing(page)).toBe(0);
   }, 30_000);
 });

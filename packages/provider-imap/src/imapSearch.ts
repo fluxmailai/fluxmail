@@ -60,9 +60,9 @@ const DEADLINE_FIRST_FETCH_BATCH = 20;
 // server that is about to send it isn't cut off. It keeps the page well inside the
 // hard deadline, which would lose the messages too.
 const TEXT_MIN_MS = 5_000;
-// The search context of a page's first message gets longer, because no later page
-// reads that message again.
-const FIRST_TEXT_MIN_MS = 10_000;
+// How far past the soft deadline a page waits for the search context of its first
+// message, which no later page reads again.
+const FIRST_TEXT_GRACE_MS = 10_000;
 
 interface Cursor {
   v: 2 | 3;
@@ -458,8 +458,8 @@ export abstract class ImapSearch extends ImapMessages {
                   ...(searchClient && page?.softDeadlineAt !== undefined
                     ? {
                         textDeadlineAt: Math.max(
-                          page.softDeadlineAt,
-                          Date.now() + (items.length > 0 ? TEXT_MIN_MS : FIRST_TEXT_MIN_MS),
+                          page.softDeadlineAt + (items.length > 0 ? 0 : FIRST_TEXT_GRACE_MS),
+                          Date.now() + TEXT_MIN_MS,
                         ),
                         onTextLate: () => {
                           textLate = true;
@@ -666,8 +666,9 @@ export abstract class ImapSearch extends ImapMessages {
     let late = false;
     if (entries.length) {
       const reading = downloadSnippets(client, entries, deadlineAt, snippets);
+      // No fetch starts after the deadline, so each one gets at least TEXT_MIN_MS.
       if (abandon && deadlineAt !== undefined)
-        late = (await untilDeadline(client, reading, Math.max(deadlineAt, Date.now() + TEXT_MIN_MS))) === undefined;
+        late = (await untilDeadline(client, reading, deadlineAt + TEXT_MIN_MS)) === undefined;
       else await reading;
     }
     signal?.throwIfAborted();
