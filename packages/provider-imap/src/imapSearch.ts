@@ -56,10 +56,10 @@ const MAX_FOLDERS_WITHOUT_DEADLINE = 10;
 // The deadline is checked only between fetches, so later fetches are sized to
 // finish by it at the pace of the ones before.
 const DEADLINE_FIRST_FETCH_BATCH = 20;
-// Previews started before the soft deadline get at least this long, so a server
-// that is about to send them isn't cut off. It keeps the page well inside the
+// Message text requested before the soft deadline gets at least this long, so a
+// server that is about to send it isn't cut off. It keeps the page well inside the
 // hard deadline, which would lose the messages too.
-const PREVIEW_MIN_MS = 5_000;
+const TEXT_MIN_MS = 5_000;
 
 interface Cursor {
   v: 2 | 3;
@@ -283,14 +283,15 @@ export abstract class ImapSearch extends ImapMessages {
     // Messages this page's folders hold that the server gave no readable reply for.
     let unreadable = 0;
     let incompleteReason: 'scan_limit' | 'time_limit' | undefined;
-    // The connection is still sending previews this page stopped waiting for, so the page ends without using it again.
-    let previewsLate = false;
+    // The connection dropped while it sent message text, or is still sending text this page stopped waiting for,
+    // so the page ends without using it again.
+    let connectionSpent = false;
     const diagnostics: SearchDiagnostic[] = [];
     const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
 
     searchFolders: for (; folderIndex < paths.length; folderIndex++, upperUid = undefined) {
       page?.signal?.throwIfAborted();
-      if (previewsLate || (page?.softDeadlineAt !== undefined && Date.now() >= page.softDeadlineAt)) {
+      if (connectionSpent || (page?.softDeadlineAt !== undefined && Date.now() >= page.softDeadlineAt)) {
         nextCursor = folderIndex === cursor.folder ? cursor : { v: 3, hash, folder: folderIndex };
         incompleteReason = 'time_limit';
         break;
@@ -443,16 +444,30 @@ export abstract class ImapSearch extends ImapMessages {
                   nextCursor = resumeAt(uid);
                   break candidateLoop;
                 }
-                const message = await this.toMessage(client, path, uidValidity, fetched, {
+                const messageDiagnostics: SearchDiagnostic[] = [];
+                const reading = this.toMessage(client, path, uidValidity, fetched, {
                   snippet: page?.includeSnippet === true && perMessageReads,
-                  snippetDiagnostics: diagnostics,
+                  snippetDiagnostics: messageDiagnostics,
                   ...(page?.includeSearchContext && query.text
-                    ? { searchContextText: query.text, searchContextDiagnostics: diagnostics }
+                    ? { searchContextText: query.text, searchContextDiagnostics: messageDiagnostics }
                     : {}),
                   signal: page?.signal,
                   ...(stored ? { existing: stored.get(uid) ?? null } : {}),
                   pendingSaves,
                 });
+                // A message whose text runs on past the deadline is left to the next page, which reads it first. A
+                // page's first message is always waited for, so every page moves forward.
+                const message =
+                  perMessageReads && items.length > 0 && searchClient && page?.softDeadlineAt !== undefined
+                    ? await untilDeadline(client, reading, Math.max(page.softDeadlineAt, Date.now() + TEXT_MIN_MS))
+                    : await reading;
+                if (!message) {
+                  connectionSpent = true;
+                  nextCursor = resumeAt(uid);
+                  incompleteReason = 'time_limit';
+                  break candidateLoop;
+                }
+                diagnostics.push(...messageDiagnostics);
                 items.push(message);
                 if (page?.includeSnippet === true && !perMessageReads) previews.push({ message, fetched });
               }
@@ -466,12 +481,14 @@ export abstract class ImapSearch extends ImapMessages {
                 nextCursor = resumeAt(nextUpper);
                 incompleteReason = 'scan_limit';
               }
-              previewsLate = await this.addSnippets(client, previews, diagnostics, {
+              const late = await this.addSnippets(client, previews, diagnostics, {
                 signal: page?.signal,
                 deadlineAt: page?.softDeadlineAt,
                 abandon: searchClient !== undefined,
               });
-              if (nextCursor === undefined && previewsLate && nextUpper !== undefined && nextUpper >= 1) {
+              // Reading message text survives a dropped connection, but nothing after it would.
+              if (late || (searchClient && items.length > 0 && client.usable === false)) connectionSpent = true;
+              if (nextCursor === undefined && connectionSpent && nextUpper !== undefined && nextUpper >= 1) {
                 nextCursor = resumeAt(nextUpper);
                 incompleteReason = 'time_limit';
               }
@@ -629,7 +646,7 @@ export abstract class ImapSearch extends ImapMessages {
     if (entries.length) {
       const reading = downloadSnippets(client, entries, deadlineAt, snippets);
       if (abandon && deadlineAt !== undefined)
-        late = (await untilDeadline(client, reading, Math.max(deadlineAt, Date.now() + PREVIEW_MIN_MS))) === undefined;
+        late = (await untilDeadline(client, reading, Math.max(deadlineAt, Date.now() + TEXT_MIN_MS))) === undefined;
       else await reading;
     }
     signal?.throwIfAborted();

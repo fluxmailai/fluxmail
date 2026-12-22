@@ -52,7 +52,9 @@ interface SlowServer {
   /** How long the server takes to read each message a FETCH names. It answers at once without it. */
   fetchMsPerMessage?: (uid: number) => number;
   /** How long the server takes to send each message's preview, one after another. It sends them at once without it. */
-  previewMsPerMessage?: number;
+  previewMsPerMessage?: number | ((uid: number) => number);
+  /** Drops the connection when a preview is asked for. */
+  dropOnPreview?: boolean;
   /**
    * With folder, every search takes as long as one of the whole folder, however few messages it covers,
    * like Yahoo's and AOL's servers.
@@ -69,12 +71,14 @@ async function startServer({
   msPerMessage,
   fetchMsPerMessage = () => 0,
   previewMsPerMessage = 0,
+  dropOnPreview = false,
   searchCost = 'covered',
   dayOf = () => 1,
 }: SlowServer) {
   const searched: string[] = [];
   const connections: Socket[] = [];
   const costOf = typeof msPerMessage === 'number' ? () => msPerMessage : msPerMessage;
+  const previewCost = typeof previewMsPerMessage === 'number' ? () => previewMsPerMessage : previewMsPerMessage;
   const cost = (uids: Iterable<number>, perMessage: (uid: number) => number) => {
     let total = 0;
     for (const uid of uids) total += perMessage(uid);
@@ -113,15 +117,19 @@ async function startServer({
             cost(searchCost === 'folder' ? sequenceUids('1:*', messages) : covered, costOf),
           ).unref();
         } else if (command.startsWith('UID FETCH') && command.includes('BODY.PEEK[TEXT]')) {
+          if (dropOnPreview) {
+            socket.destroy();
+            return;
+          }
           const uids = sequenceUids(words[2]!, messages).sort((a, b) => a - b);
           for (const [index, uid] of uids.entries()) {
             const text = `Preview ${uid}`;
             setTimeout(
               () => write(`* ${uid} FETCH (UID ${uid} BODY[TEXT]<0> {${text.length}}\r\n${text})\r\n`),
-              (index + 1) * previewMsPerMessage,
+              cost(uids.slice(0, index + 1), previewCost),
             ).unref();
           }
-          setTimeout(() => write(`${tag} OK done\r\n`), uids.length * previewMsPerMessage).unref();
+          setTimeout(() => write(`${tag} OK done\r\n`), cost(uids, previewCost)).unref();
         } else if (command.startsWith('FETCH 1:*')) {
           // A small folder's UIDs, which the server knows without reading the messages.
           const rows = sequenceUids('1:*', messages).map((uid) => `* ${uid} FETCH (UID ${uid})\r\n`);
@@ -425,14 +433,54 @@ describe('IMAP list with previews on a server that sends message text slowly', (
     expect(older).toEqual(['Invoice 100']);
   }, 30_000);
 
+  it('returns the messages when the connection drops while it sends previews', async () => {
+    const { search } = await slowProvider({
+      messages: 3_000,
+      matches: [100, 2_900, 3_000],
+      msPerMessage: 0,
+      dropOnPreview: true,
+    });
+
+    const page = await search('invoice', undefined, { includeSnippet: true });
+
+    expect(page.items.map((message) => message.subject)).toEqual(['Invoice 3000', 'Invoice 2900']);
+    expect(missing(page)).toBe(2);
+    expect(page).toMatchObject({ exhausted: false, incomplete: true });
+    const next = await search('invoice', page.nextPageToken);
+    expect(next.items.map((message) => message.subject)).toEqual(['Invoice 100']);
+  });
+
+  it('leaves a message whose search context runs late to the next page', async () => {
+    // The server takes 7 seconds to send each message's text, except the newest one's.
+    const { search } = await slowProvider(
+      {
+        messages: 60,
+        matches: [40, 50, 60],
+        msPerMessage: 0,
+        previewMsPerMessage: (uid) => (uid === 60 ? 0 : 7_000),
+      },
+      { socketTimeoutMs: 10_000 },
+    );
+    const startedAt = Date.now();
+
+    const page = await search('invoice', undefined, { includeSearchContext: true });
+
+    expect(Date.now() - startedAt).toBeLessThan(6_500);
+    expect(page.items.map((message) => message.subject)).toEqual(['Invoice 60']);
+    expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    // The next page reads that message first, however long it takes.
+    const next = await search('invoice', page.nextPageToken, { includeSearchContext: true });
+    expect(next.items[0]?.subject).toBe('Invoice 50');
+  }, 30_000);
+
   it('waits for previews that finish soon after the soft deadline', async () => {
     // Listing the ten messages takes most of the page's time, and their previews end just past it.
     const { search } = await slowProvider({
       messages: 60,
       matches: [],
       msPerMessage: 0,
-      fetchMsPerMessage: () => 120,
-      previewMsPerMessage: 50,
+      fetchMsPerMessage: () => 60,
+      previewMsPerMessage: 130,
     });
 
     const page = await search({}, undefined, { includeSnippet: true });
