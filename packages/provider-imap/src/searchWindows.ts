@@ -32,6 +32,12 @@ export async function searchStep<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * The server answered a SEARCH with NO or BAD, so nothing says what the folder holds. A throttled search is a
+ * different error, because the server asks for no more commands for now.
+ */
+export class SearchRefusedError extends EmailError {}
+
 /** The last NO or BAD reply on each connection that has run a search. */
 const lastRefusals = new WeakMap<ImapFlow, { status: string; code?: string } | undefined>();
 
@@ -52,17 +58,12 @@ export async function searchUids(client: ImapFlow, search: SearchObject): Promis
   // On a closed connection ImapFlow answers without searching.
   if (found === undefined || client.mailbox === false) throw connectionGone(client);
   if (found) return found;
+  // Some servers refuse to search an empty folder.
+  if (client.mailbox.exists === 0) return [];
   const { status, code } = lastRefusals.get(client) ?? { status: 'NO' };
-  throw Object.assign(new Error(`The mail server refused the search (${code ? `${status} ${code}` : status})`), {
-    responseStatus: status,
-    serverResponseCode: code,
-  });
-}
-
-/** The server answered a search with NO or BAD. */
-export function searchRefused(error: unknown): error is EmailError {
-  if (!(error instanceof EmailError) || error.failure?.phase !== 'search') return false;
-  return error.failure.reason === 'server_no' || error.failure.reason === 'server_bad';
+  const reply = new Error(`The mail server refused the search (${code ? `${status} ${code}` : status})`);
+  const mapped = mapImapError(Object.assign(reply, { responseStatus: status, serverResponseCode: code }), 'search');
+  throw new SearchRefusedError(mapped.code, mapped.message, undefined, mapped.failure);
 }
 
 /**

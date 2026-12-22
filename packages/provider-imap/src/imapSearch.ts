@@ -28,6 +28,7 @@ import {
 } from './imapMessages.js';
 import {
   searchTimeout,
+  SearchRefusedError,
   searchStep,
   narrowed,
   abandonedConnections,
@@ -143,6 +144,14 @@ function folderUnavailable(path: string): SearchDiagnostic {
     code: 'folder_unavailable',
     severity: 'warning',
     message: `Fluxmail couldn't open the folder "${path}", so this result leaves out its mail. The mail server's reply to opening it was incomplete or invalid.`,
+  };
+}
+
+function searchUnavailable(path: string): SearchDiagnostic {
+  return {
+    code: 'folder_unavailable',
+    severity: 'warning',
+    message: `The mail server refused to search the folder "${path}", so this result may leave out its mail.`,
   };
 }
 
@@ -279,7 +288,7 @@ export abstract class ImapSearch extends ImapMessages {
     let nextCursor: Cursor | undefined;
     let inspectedCandidates = 0;
     let foldersScanned = 0;
-    // Folders this page couldn't open, and the first one's error.
+    // Folders this page couldn't open or the server refused to search, and the first one's error.
     const closes = this.closes;
     let foldersSkipped = 0;
     let skipped: EmailError | undefined;
@@ -307,6 +316,8 @@ export abstract class ImapSearch extends ImapMessages {
         break;
       }
       const path = paths[folderIndex]!;
+      const itemsBefore = items.length;
+      let refused: SearchRefusedError | undefined;
       try {
         await this.withMailbox(
           path,
@@ -586,7 +597,13 @@ export abstract class ImapSearch extends ImapMessages {
               }
               await readCandidates((found ?? []).sort((a, b) => b - a));
             };
-            await searchFolder();
+            try {
+              await searchFolder();
+            } catch (error) {
+              // A folder the caller named fails the page. Otherwise the page keeps what it read here.
+              if (paths.length === 1 || !(error instanceof SearchRefusedError)) throw error;
+              refused = error;
+            }
             if (unreadableHere) {
               unreadable += unreadableHere;
               diagnostics.push(messagesUnavailable(path, unreadableHere));
@@ -614,6 +631,12 @@ export abstract class ImapSearch extends ImapMessages {
           break searchFolders;
         }
         continue;
+      }
+      if (refused) {
+        skipped ??= refused;
+        foldersSkipped += 1;
+        diagnostics.push(searchUnavailable(path));
+        if (items.length === itemsBefore) continue;
       }
       foldersScanned += 1;
       if (nextCursor) break searchFolders;

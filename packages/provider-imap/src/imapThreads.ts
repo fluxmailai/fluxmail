@@ -7,7 +7,7 @@ import {
   UnreadableMessageError,
   fetchMetadata,
 } from './imapMessages.js';
-import { searchRefused, searchStep, searchTimedOut, searchUids } from './searchWindows.js';
+import { SearchRefusedError, searchStep, searchTimedOut, searchUids } from './searchWindows.js';
 import { ImapSearch } from './imapSearch.js';
 
 // Thread expansion searches each folder for this many message IDs at once. Each
@@ -40,12 +40,16 @@ export abstract class ImapThreads extends ImapSearch {
     const skipUnreadable = !opts?.storedOnly || opts.skipUnreadable === true;
     const unreadablePaths = new Set<string>();
     let unreadable: EmailError | undefined;
+    // Those folders, and ones where the server refused to look for a stored message that moved. A search there
+    // could find that message and store it again under a new ID.
+    const unsearchedPaths = new Set<string>();
     const leaveOut = (path: string, error: EmailError) => {
       unreadable ??= error;
       unreadablePaths.add(path);
+      unsearchedPaths.add(path);
     };
-    // A message the server gave no readable reply for, or refused to look for after it moved, which the thread
-    // leaves out as it does those folders.
+    // A message the server gave no readable reply for, or refused to look for, which the thread leaves out as it
+    // does those folders.
     let unreadableMessage: EmailError | undefined;
     // One at a time, as the mailbox lock would run them anyway.
     const fetchAll = async (locations: ImapMessageLocation[]) => {
@@ -65,8 +69,9 @@ export abstract class ImapThreads extends ImapSearch {
             leaveOut(location.mailboxPath, error);
             continue;
           }
-          if (skipUnreadable && (error instanceof UnreadableMessageError || searchRefused(error))) {
+          if (skipUnreadable && (error instanceof UnreadableMessageError || error instanceof SearchRefusedError)) {
             unreadableMessage ??= error;
+            if (error instanceof SearchRefusedError) unsearchedPaths.add(location.mailboxPath);
             continue;
           }
           // A message another mail app deleted is left out. A removed folder fails a page that can't leave it out.
@@ -88,7 +93,7 @@ export abstract class ImapThreads extends ImapSearch {
         incomplete,
         stalled: searchStalled,
         joined,
-      } = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt, unreadablePaths, leaveOut));
+      } = await this.searchThreadFolders(id, locations, opts?.searchDeadlineAt, unsearchedPaths, leaveOut));
       locations = await this.options.store.listByThreadId(id);
     }
     try {
@@ -134,8 +139,8 @@ export abstract class ImapThreads extends ImapSearch {
     id: string,
     stored: ImapMessageLocation[],
     deadlineAt: number | undefined,
-    /** Folders that couldn't be opened, which the search leaves out. */
-    unreadable: ReadonlySet<string>,
+    /** Folders the search leaves out. */
+    unsearched: ReadonlySet<string>,
     /** Called for a folder the search can't open. */
     leaveOut: (path: string, error: EmailError) => void,
   ): Promise<{ incomplete: boolean; stalled: boolean; joined: Map<string, string | undefined> }> {
@@ -176,7 +181,7 @@ export abstract class ImapThreads extends ImapSearch {
       pending.forEach((identifier) => searched.add(identifier));
       for (const path of searchPaths) {
         if (pastDeadline()) break search;
-        if (unreadable.has(path)) continue;
+        if (unsearched.has(path)) continue;
         // The deadline is also checked between searches and fetches in a folder, though one search of a large
         // folder can still run past it.
         try {
@@ -195,7 +200,7 @@ export abstract class ImapThreads extends ImapSearch {
                 for (const uid of found) uids.add(uid);
               } catch (error) {
                 // The other searches may still find replies.
-                if (!searchRefused(error)) throw error;
+                if (!(error instanceof SearchRefusedError)) throw error;
                 refused = true;
               }
             }
@@ -238,6 +243,6 @@ export abstract class ImapThreads extends ImapSearch {
       // the next pass starts from what is stored now.
       locations = await this.options.store.listByThreadId(id);
     }
-    return { incomplete: incomplete || refused || messageLeftOut || unreadable.size > 0, stalled, joined };
+    return { incomplete: incomplete || refused || messageLeftOut || unsearched.size > 0, stalled, joined };
   }
 }

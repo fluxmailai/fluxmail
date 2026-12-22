@@ -57,19 +57,34 @@ afterEach(async () => {
 });
 
 interface Replies {
-  /** The status reply to a search in this folder, such as `NO Server error`. Undefined answers with `matches`. */
-  search?: (folder: string) => string | undefined;
+  /**
+   * The status reply to a search in this folder, such as `NO Server error`. Undefined answers with `matches`. `asked`
+   * counts the searches of the folder before this one.
+   */
+  search?: (folder: string, asked: number) => string | undefined;
   /** The status reply to a FETCH that lists a folder's UIDs. */
   listing?: string;
   /** UIDs a search matches. */
   matches?: number[];
+  /** Messages the server says each folder holds. */
+  exists?: number;
+  /** Metadata replies to answer with only flags, as for a message being expunged. */
+  flagsOnly?: number;
   rows?: ImapMessageLocation[];
 }
 
 /** Real ImapFlow connections against a synthetic server whose folders each hold one message, with UID 1. */
-async function mailbox({ search = () => undefined, listing, matches = [1], rows = [stored] }: Replies) {
+async function mailbox({
+  search = () => undefined,
+  listing,
+  matches = [1],
+  exists = 1,
+  flagsOnly = 0,
+  rows = [stored],
+}: Replies) {
   const sockets = new Set<Socket>();
   const searched: string[] = [];
+  const stores: string[] = [];
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -95,11 +110,11 @@ async function mailbox({ search = () => undefined, listing, matches = [1], rows 
           const path = /"([^"]*)"|(\S+)$/.exec(words.slice(1).join(' '))!;
           open = path[1] ?? path[2]!;
           socket.write(
-            `* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`,
+            `* ${exists} EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`,
           );
         } else if (command.includes('SEARCH')) {
+          const refusal = search(open, searched.filter((folder) => folder === open).length);
           searched.push(open);
-          const refusal = search(open);
           socket.write(
             refusal
               ? `${tag} ${refusal}\r\n`
@@ -116,6 +131,9 @@ async function mailbox({ search = () => undefined, listing, matches = [1], rows 
           } else if (command.includes('BODY[]')) {
             const body = source(open);
             socket.write(`* 1 FETCH (UID 1 BODY[] {${Buffer.byteLength(body)}}\r\n${body})\r\n${tag} OK done\r\n`);
+          } else if (flagsOnly > 0) {
+            flagsOnly -= 1;
+            socket.write(`* 1 FETCH (UID 1 FLAGS ())\r\n${tag} OK done\r\n`);
           } else {
             const headers = `Message-ID: ${messageId(open)}\r\nIn-Reply-To: <root@example.test>\r\n\r\n`;
             socket.write(
@@ -126,6 +144,7 @@ async function mailbox({ search = () => undefined, listing, matches = [1], rows 
             );
           }
         } else {
+          if (command.startsWith('UID STORE')) stores.push(command);
           socket.write(`${tag} OK done\r\n`);
         }
       }
@@ -156,7 +175,7 @@ async function mailbox({ search = () => undefined, listing, matches = [1], rows 
     for (const socket of sockets) socket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
-  return { provider, store, searched, clients };
+  return { provider, store, searched, stores, clients };
 }
 
 const deadlinePage = (): PageOpts => ({ signal: new AbortController().signal, softDeadlineAt: Date.now() + 30_000 });
@@ -237,6 +256,79 @@ describe('a search the server refuses', () => {
     expect(thread.messages.map((message) => message.id)).toContain('m1');
     expect(thread.messages.map((message) => message.id)).not.toContain('m2');
     expect(store.rows.get('m2')).toEqual(moved);
+  });
+
+  it('returns the other folders of a search and says which one it left out', async () => {
+    const { provider, store } = await mailbox({
+      search: (folder) => (folder === 'Archive' ? 'NO Server error' : undefined),
+    });
+    const page = await provider.listMessages({ text: 'invoice' }, deadlinePage());
+    expect(page.items.map((message) => message.folder.id).sort()).toEqual(['INBOX', 'Projects', 'Sent Messages']);
+    expect(page.exhausted).toBe(false);
+    expect(page.nextPageToken).toBeUndefined();
+    expect(page.diagnostics).toMatchObject([
+      { code: 'folder_unavailable', message: expect.stringContaining('refused to search the folder "Archive"') },
+    ]);
+    for (const message of page.items) expect(store.rows.has(message.id)).toBe(true);
+    await expect(provider.listMessages({ text: 'invoice', folder: 'Archive' }, deadlinePage())).rejects.toMatchObject({
+      failure: { phase: 'search', reason: 'server_no' },
+    });
+  });
+
+  it('has nothing to miss in an empty folder', async () => {
+    const { provider } = await mailbox({ search: () => 'NO Nothing to search', exists: 0 });
+    await expect(provider.listMessages({ text: 'invoice' }, deadlinePage())).resolves.toMatchObject({
+      items: [],
+      exhausted: true,
+    });
+  });
+
+  it('keeps a stored ID when the server refuses only the first lookup of a thread read', async () => {
+    // m2 is at UID 1 now. Searching its folder for replies would find it there and store it under a new ID.
+    const moved = { ...stored, id: 'm2', mailboxPath: 'Archive', uid: 7, messageId: '<Archive@example.test>' };
+    const { provider, store } = await mailbox({
+      search: (folder, asked) => (folder === 'Archive' && asked === 0 ? 'NO [LIMIT] Busy' : undefined),
+      rows: [stored, moved],
+    });
+    const thread = await provider.getThread('t1');
+    expect(thread.incomplete).toBe(true);
+    expect(thread.messages.map((message) => message.id)).toContain('m2');
+    expect(store.rows.get('m2')).toMatchObject({ mailboxPath: 'Archive', uid: 1 });
+    expect([...store.rows.values()].filter((row) => row.mailboxPath === 'Archive')).toHaveLength(1);
+  });
+
+  it('stops a thread read when the server throttles its searches', async () => {
+    const { provider, searched } = await mailbox({
+      search: () => 'BAD Request is throttled. Suggested Backoff Time: 1 milliseconds',
+    });
+    await expect(provider.getThread('t1')).rejects.toMatchObject({ code: 'provider_unavailable' });
+    expect(searched).toHaveLength(1);
+  });
+
+  it('changes the messages it can find before it reports one it could not look for', async () => {
+    const moved = { ...stored, id: 'm2', uid: 7, messageId: '<other@example.test>' };
+    const { provider, store, stores } = await mailbox({ search: () => 'NO Server error', rows: [stored, moved] });
+    await expect(provider.modify(['m2', 'm1'], 'markRead')).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      failure: { phase: 'search', reason: 'server_no' },
+    });
+    expect(stores).toEqual([expect.stringMatching(/^UID STORE 1 /)]);
+    expect(store.rows.get('m2')).toEqual(moved);
+  });
+
+  it('goes on to the other folders of a change after a folder refuses a lookup', async () => {
+    const moved = { ...stored, id: 'm2', uid: 7, messageId: '<other@example.test>' };
+    const elsewhere = { ...stored, id: 'm3', mailboxPath: 'Archive', messageId: '<Archive@example.test>' };
+    const { provider, stores } = await mailbox({ search: () => 'NO Server error', rows: [moved, elsewhere] });
+    await expect(provider.modify(['m2', 'm3'], 'markRead')).rejects.toMatchObject({
+      failure: { phase: 'search', reason: 'server_no' },
+    });
+    expect(stores).toHaveLength(1);
+  });
+
+  it('reads a message that changed mid-read from where it was', async () => {
+    const { provider } = await mailbox({ search: () => 'NO Server error', flagsOnly: 1 });
+    await expect(provider.getMessage('m1')).resolves.toMatchObject({ id: 'm1', subject: 'Synthetic INBOX' });
   });
 
   it('still changes messages by checking for each with a FETCH', async () => {
