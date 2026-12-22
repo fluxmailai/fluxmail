@@ -553,13 +553,15 @@ function decodePreview(raw: Buffer, node: MessageStructureObject, encoding: stri
  * charsets, and messages in a fetch the server rejected, fall back to a
  * download each. Messages without a text part map to undefined. A message
  * whose part couldn't be read, or wasn't read before the deadline, is absent.
+ * Previews go into snippets as they arrive, so a caller that stops waiting has
+ * the ones read so far.
  */
 export async function downloadSnippets(
   client: ImapFlow,
   entries: ListBodyEntry[],
   deadlineAt?: number,
+  snippets = new Map<number, string | undefined>(),
 ): Promise<Map<number, string | undefined>> {
-  const snippets = new Map<number, string | undefined>();
   const groups = new Map<
     string,
     {

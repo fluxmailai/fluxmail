@@ -1,7 +1,7 @@
 import { createServer, type Server, type Socket } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ImapFlow } from 'imapflow';
-import { isEmailError, type EmailQuery, type MessageSearchPage } from '@fluxmail/core';
+import { isEmailError, type EmailQuery, type MessageSearchPage, type PageOpts } from '@fluxmail/core';
 import { ImapProvider } from '../src/imapProvider.js';
 import type { ImapMessageLocation, ImapStateStore } from '../src/types.js';
 
@@ -51,6 +51,8 @@ interface SlowServer {
   msPerMessage: number | ((uid: number) => number);
   /** How long the server takes to read each message a FETCH names. It answers at once without it. */
   fetchMsPerMessage?: (uid: number) => number;
+  /** How long the server takes to send each message's preview, one after another. It sends them at once without it. */
+  previewMsPerMessage?: number;
   /**
    * With folder, every search takes as long as one of the whole folder, however few messages it covers,
    * like Yahoo's and AOL's servers.
@@ -66,10 +68,12 @@ async function startServer({
   matches,
   msPerMessage,
   fetchMsPerMessage = () => 0,
+  previewMsPerMessage = 0,
   searchCost = 'covered',
   dayOf = () => 1,
 }: SlowServer) {
   const searched: string[] = [];
+  const connections: Socket[] = [];
   const costOf = typeof msPerMessage === 'number' ? () => msPerMessage : msPerMessage;
   const cost = (uids: Iterable<number>, perMessage: (uid: number) => number) => {
     let total = 0;
@@ -78,6 +82,7 @@ async function startServer({
   };
   const server: Server = createServer((socket: Socket) => {
     sockets.add(socket);
+    connections.push(socket);
     socket.setEncoding('utf8');
     socket.write('* OK [CAPABILITY IMAP4rev1] ready\r\n');
     let buffered = '';
@@ -107,6 +112,20 @@ async function startServer({
             () => write(`* SEARCH ${found.join(' ')}\r\n${tag} OK done\r\n`),
             cost(searchCost === 'folder' ? sequenceUids('1:*', messages) : covered, costOf),
           ).unref();
+        } else if (command.startsWith('UID FETCH') && command.includes('BODY.PEEK[TEXT]')) {
+          const uids = sequenceUids(words[2]!, messages).sort((a, b) => a - b);
+          for (const [index, uid] of uids.entries()) {
+            const text = `Preview ${uid}`;
+            setTimeout(
+              () => write(`* ${uid} FETCH (UID ${uid} BODY[TEXT]<0> {${text.length}}\r\n${text})\r\n`),
+              (index + 1) * previewMsPerMessage,
+            ).unref();
+          }
+          setTimeout(() => write(`${tag} OK done\r\n`), uids.length * previewMsPerMessage).unref();
+        } else if (command.startsWith('FETCH 1:*')) {
+          // A small folder's UIDs, which the server knows without reading the messages.
+          const rows = sequenceUids('1:*', messages).map((uid) => `* ${uid} FETCH (UID ${uid})\r\n`);
+          write(`${rows.join('')}${tag} OK done\r\n`);
         } else if (command.startsWith('UID FETCH')) {
           const uids = sequenceUids(words[2]!, messages);
           const rows = uids.map(
@@ -129,7 +148,7 @@ async function startServer({
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('The test server has no port.');
-  return { server, port: address.port, searched };
+  return { server, port: address.port, searched, connections };
 }
 
 let running: Server | undefined;
@@ -148,8 +167,16 @@ afterEach(async () => {
 const SOCKET_TIMEOUT_MS = 2_000;
 const SOFT_BUDGET_MS = 1_500;
 
-async function slowProvider(options: SlowServer, { socketTimeoutMs = SOCKET_TIMEOUT_MS } = {}) {
-  const { server, port, searched } = await startServer(options);
+interface ProviderSettings {
+  socketTimeoutMs?: number;
+  searchConnectionIdleMs?: number;
+}
+
+async function slowProvider(
+  options: SlowServer,
+  { socketTimeoutMs = SOCKET_TIMEOUT_MS, searchConnectionIdleMs }: ProviderSettings = {},
+) {
+  const { server, port, searched, connections } = await startServer(options);
   running = server;
   provider = new ImapProvider({
     accountId: 'a1',
@@ -170,8 +197,9 @@ async function slowProvider(options: SlowServer, { socketTimeoutMs = SOCKET_TIME
         socketTimeout: socketTimeoutMs,
         logger: false,
       }),
+    ...(searchConnectionIdleMs !== undefined ? { searchConnectionIdleMs } : {}),
   });
-  const search = (text: string | EmailQuery, pageToken?: string) =>
+  const search = (text: string | EmailQuery, pageToken?: string, page: PageOpts = {}) =>
     provider!.listMessages(
       { folder: 'INBOX', ...(typeof text === 'string' ? { text } : text) },
       {
@@ -179,9 +207,10 @@ async function slowProvider(options: SlowServer, { socketTimeoutMs = SOCKET_TIME
         signal: new AbortController().signal,
         softDeadlineAt: Date.now() + SOFT_BUDGET_MS,
         ...(pageToken ? { pageToken } : {}),
+        ...page,
       },
     );
-  return { search, searched };
+  return { search, searched, connections };
 }
 
 describe('IMAP text search on a server that reads every message', () => {
@@ -336,5 +365,81 @@ describe('IMAP search on a server that is fast for recent mail and slow for olde
     expect(page.items.map((message) => message.subject)).toEqual(
       Array.from({ length: 10 }, (_, index) => `Invoice ${12_000 - index}`),
     );
+  }, 30_000);
+});
+
+describe('IMAP list with previews on a server that sends message text slowly', () => {
+  const newest = (count: number) => Array.from({ length: count }, (_, index) => `Invoice ${60 - index}`);
+  const missing = (page: MessageSearchPage) =>
+    (page.diagnostics ?? []).filter((item) => item.code === 'snippet_unavailable').length;
+
+  it('returns the messages without the previews that run late', async () => {
+    // Ten previews take 9 seconds. The server keeps sending, so the connection never times out.
+    const { search, connections } = await slowProvider(
+      { messages: 60, matches: [], msPerMessage: 0, previewMsPerMessage: 900 },
+      { searchConnectionIdleMs: 60_000 },
+    );
+    const startedAt = Date.now();
+
+    const page = await search({}, undefined, { includeSnippet: true });
+
+    expect(Date.now() - startedAt).toBeLessThan(7_000);
+    expect(page.items.map((message) => message.subject)).toEqual(newest(10));
+    // Previews that arrived in time stay on the page, and each missing one is reported.
+    const previews = page.items.flatMap((message) => message.snippet ?? []);
+    expect(previews.length).toBeGreaterThan(0);
+    expect(previews.length).toBeLessThan(10);
+    expect(missing(page)).toBe(10 - previews.length);
+
+    // The next page starts below this one, on a connection that isn't still sending previews.
+    const next = await search({}, page.nextPageToken);
+    expect(next.items[0]?.subject).toBe('Invoice 50');
+    expect(connections).toHaveLength(2);
+  }, 30_000);
+
+  it('goes on below the messages whose previews ran late', async () => {
+    // The newest range holds three matches, fewer than a page, and older ranges hold more.
+    const { search, searched } = await slowProvider(
+      {
+        messages: 3_000,
+        matches: [100, 2_900, 2_950, 3_000],
+        msPerMessage: 0,
+        previewMsPerMessage: 3_000,
+      },
+      { socketTimeoutMs: 5_000 },
+    );
+
+    const page = await search('invoice', undefined, { includeSnippet: true });
+
+    expect(page.items.map((message) => message.subject)).toEqual(['Invoice 3000', 'Invoice 2950', 'Invoice 2900']);
+    expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(searched).toEqual(['2501:*']);
+
+    const older: string[] = [];
+    let pageToken = page.nextPageToken;
+    while (pageToken) {
+      const next = await search('invoice', pageToken);
+      older.push(...next.items.map((message) => message.subject));
+      pageToken = next.nextPageToken;
+    }
+    expect(older).toEqual(['Invoice 100']);
+  }, 30_000);
+
+  it('waits for previews that finish soon after the soft deadline', async () => {
+    // Listing the ten messages takes most of the page's time, and their previews end just past it.
+    const { search } = await slowProvider({
+      messages: 60,
+      matches: [],
+      msPerMessage: 0,
+      fetchMsPerMessage: () => 120,
+      previewMsPerMessage: 50,
+    });
+
+    const page = await search({}, undefined, { includeSnippet: true });
+
+    expect(page.items.map((message) => message.snippet)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `Preview ${60 - index}`),
+    );
+    expect(missing(page)).toBe(0);
   }, 30_000);
 });

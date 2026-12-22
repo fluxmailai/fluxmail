@@ -30,7 +30,8 @@ import {
   searchTimeout,
   searchStep,
   narrowed,
-  abandonedSearches,
+  abandonedConnections,
+  untilDeadline,
   searchUntil,
   SEARCH_WINDOW_UIDS,
   SEARCH_WINDOW_TEXT_UIDS,
@@ -55,6 +56,10 @@ const MAX_FOLDERS_WITHOUT_DEADLINE = 10;
 // The deadline is checked only between fetches, so later fetches are sized to
 // finish by it at the pace of the ones before.
 const DEADLINE_FIRST_FETCH_BATCH = 20;
+// Previews started before the soft deadline get at least this long, so a server
+// that is about to send them isn't cut off. It keeps the page well inside the
+// hard deadline, which would lose the messages too.
+const PREVIEW_MIN_MS = 5_000;
 
 interface Cursor {
   v: 2 | 3;
@@ -194,9 +199,9 @@ export abstract class ImapSearch extends ImapMessages {
         signal.removeEventListener('abort', close);
         justChecked.delete(client);
         // Only a connection that answered everything it was sent is kept. An
-        // abandoned search is still running on its connection.
+        // abandoned search or preview fetch is still running on its connection.
         const reusable =
-          settled && client.usable && !signal.aborted && this.closes === closes && !abandonedSearches.has(client);
+          settled && client.usable && !signal.aborted && this.closes === closes && !abandonedConnections.has(client);
         if (reusable && idleMs !== undefined) this.keepIdleSearch(client, idleMs);
         else client.close();
       }
@@ -278,12 +283,14 @@ export abstract class ImapSearch extends ImapMessages {
     // Messages this page's folders hold that the server gave no readable reply for.
     let unreadable = 0;
     let incompleteReason: 'scan_limit' | 'time_limit' | undefined;
+    // The connection is still sending previews this page stopped waiting for, so the page ends without using it again.
+    let previewsLate = false;
     const diagnostics: SearchDiagnostic[] = [];
     const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
 
     searchFolders: for (; folderIndex < paths.length; folderIndex++, upperUid = undefined) {
       page?.signal?.throwIfAborted();
-      if (page?.softDeadlineAt !== undefined && Date.now() >= page.softDeadlineAt) {
+      if (previewsLate || (page?.softDeadlineAt !== undefined && Date.now() >= page.softDeadlineAt)) {
         nextCursor = folderIndex === cursor.folder ? cursor : { v: 3, hash, folder: folderIndex };
         incompleteReason = 'time_limit';
         break;
@@ -459,7 +466,15 @@ export abstract class ImapSearch extends ImapMessages {
                 nextCursor = resumeAt(nextUpper);
                 incompleteReason = 'scan_limit';
               }
-              await this.addSnippets(client, previews, diagnostics, page?.signal, page?.softDeadlineAt);
+              previewsLate = await this.addSnippets(client, previews, diagnostics, {
+                signal: page?.signal,
+                deadlineAt: page?.softDeadlineAt,
+                abandon: searchClient !== undefined,
+              });
+              if (nextCursor === undefined && previewsLate && nextUpper !== undefined && nextUpper >= 1) {
+                nextCursor = resumeAt(nextUpper);
+                incompleteReason = 'time_limit';
+              }
               return nextCursor !== undefined;
             };
             // Search the folder, reading each search's matches as they come in.
@@ -589,23 +604,34 @@ export abstract class ImapSearch extends ImapMessages {
   /**
    * Adds previews to a page's messages with one fetch per text part and encoding.
    * Past the soft deadline it stops between fetches, so the page keeps its
-   * metadata and the remaining previews are reported unavailable.
+   * metadata and the remaining previews are reported unavailable. With abandon,
+   * it also stops waiting for a fetch that runs on past the deadline, as on a
+   * server that takes seconds to send each message's text. It then returns true,
+   * and the caller must close the connection.
    */
   private async addSnippets(
     client: ImapFlow,
     previews: { message: Message; fetched: FetchMessageObject }[],
     diagnostics: SearchDiagnostic[],
-    signal: AbortSignal | undefined,
-    deadlineAt: number | undefined,
-  ): Promise<void> {
+    {
+      signal,
+      deadlineAt,
+      abandon,
+    }: { signal: AbortSignal | undefined; deadlineAt: number | undefined; abandon: boolean },
+  ): Promise<boolean> {
     const entries = previews.flatMap(({ fetched }) =>
       fetched.bodyStructure
         ? [{ uid: fetched.uid, structure: fetched.bodyStructure, parts: inspectStructure(fetched.bodyStructure) }]
         : [],
     );
-    const snippets = entries.length
-      ? await downloadSnippets(client, entries, deadlineAt)
-      : new Map<number, string | undefined>();
+    const snippets = new Map<number, string | undefined>();
+    let late = false;
+    if (entries.length) {
+      const reading = downloadSnippets(client, entries, deadlineAt, snippets);
+      if (abandon && deadlineAt !== undefined)
+        late = (await untilDeadline(client, reading, Math.max(deadlineAt, Date.now() + PREVIEW_MIN_MS))) === undefined;
+      else await reading;
+    }
     signal?.throwIfAborted();
     for (const { message, fetched } of previews) {
       // A message read without its BODYSTRUCTURE has no part to take a preview from.
@@ -616,6 +642,7 @@ export abstract class ImapSearch extends ImapMessages {
       const snippet = snippets.get(fetched.uid);
       if (snippet !== undefined) message.snippet = snippet;
     }
+    return late;
   }
 
   /**
