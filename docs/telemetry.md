@@ -180,7 +180,7 @@ Telemetry does not include:
 - Attachment names, local file paths, or downloaded content
 - OAuth credentials, API keys, license keys, passwords, or config values
 - Error messages, stack traces, or provider responses
-- Raw MCP client names, versions, titles, capabilities, user-agent headers, or request and session IDs
+- MCP client titles, capabilities, user-agent headers, or request and session IDs
 
 ## Turn telemetry off
 
