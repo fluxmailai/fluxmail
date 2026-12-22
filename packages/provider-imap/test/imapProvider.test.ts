@@ -4,7 +4,7 @@ import { text } from 'node:stream/consumers';
 import { describe, expect, it, vi } from 'vitest';
 import type { ImapFlow, ListResponse } from 'imapflow';
 import type { Transporter } from 'nodemailer';
-import { FolderNameError, readAttachmentStream } from '@fluxmail/core';
+import { FolderNameError, readAttachmentStream, type MessageSearchPage } from '@fluxmail/core';
 import { ImapProvider, smtpTransportOptions } from '../src/imapProvider.js';
 import type { ImapMessageLocation, ImapStateStore } from '../src/types.js';
 
@@ -2645,16 +2645,68 @@ describe('ImapProvider connection and pagination state', () => {
       const { nextPageToken, ...rest } = await first;
       expect(rest).toEqual({ items: [], exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
 
-      const second = page(nextPageToken).catch((error: unknown) => error);
+      const second = page(nextPageToken);
       await vi.advanceTimersByTimeAsync(15_000);
-      const error = await second;
+      const smaller = await second;
+      expect(smaller).toMatchObject({ items: [], exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+
+      const third = page(smaller.nextPageToken).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const error = await third;
 
       expect(error).toMatchObject({
         code: 'provider_unavailable',
         data: { reason: 'search_timeout', exhausted: false },
         failure: { provider: 'imap', phase: 'search', reason: 'search_timeout' },
       });
-      expect(search.mock.calls.map(([query]) => query.uid)).toEqual(['9501:*', '9751:*']);
+      // A text search goes below 250 messages, to 50, only after 250 never answered.
+      expect(search.mock.calls.map(([query]) => query.uid)).toEqual(['9501:*', '9751:*', '9951:*']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('goes on with a text search when the server reads 250 messages slower than a page allows', async () => {
+    const { provider, search } = paginationProvider([9_800], [folder('INBOX')], undefined, {
+      uidNext: 10_001,
+      exists: 10_000,
+    });
+    const ranged = search.getMockImplementation()!;
+    // Like a server without a text index that reads each message's body for 70 ms, so 250 messages take longer
+    // than a page.
+    search.mockImplementation((query) => {
+      const [lower, upper] = uidRange(query.uid!);
+      const covered = Math.min(upper, 10_000) - lower + 1;
+      return new Promise<number[]>((resolve) => {
+        setTimeout(() => resolve(ranged(query)), covered * 70);
+      });
+    });
+    vi.useFakeTimers();
+    try {
+      const page = (pageToken?: string) =>
+        provider.listMessages(
+          { folder: 'INBOX', text: 'invoice' },
+          { signal: new AbortController().signal, softDeadlineAt: Date.now() + 15_000, pageToken },
+        );
+
+      const pages: MessageSearchPage[] = [];
+      let pageToken: string | undefined;
+      do {
+        const next = page(pageToken);
+        await vi.advanceTimersByTimeAsync(15_000);
+        const result = await next;
+        pages.push(result);
+        pageToken = result.nextPageToken;
+      } while (pageToken && !pages.at(-1)!.items.length && pages.length < 20);
+
+      expect(pages.flatMap((result) => result.items.map((message) => message.subject))).toEqual(['INBOX-9800']);
+      // After 500 and then 250 messages never answer, the search goes on in ranges of 50.
+      const sizes = search.mock.calls.map(([query]) => {
+        const [lower, upper] = uidRange(query.uid!);
+        return Math.min(upper, 10_000) - lower + 1;
+      });
+      expect(sizes.slice(0, 3)).toEqual([500, 250, 50]);
+      expect(Math.max(...sizes.slice(2))).toBeLessThan(250);
     } finally {
       vi.useRealTimers();
     }
@@ -2685,6 +2737,33 @@ describe('ImapProvider connection and pagination state', () => {
     );
 
     expect(search.mock.calls.map(([query]) => query.uid).slice(3, 5)).toEqual(['9501:*', '9501:*']);
+  });
+
+  it('keeps a later folder at 250 messages a range when its first 500 run out of the page', async () => {
+    const { provider, search } = paginationProvider([9_800], undefined, undefined, { uidNext: 10_001, exists: 10_000 });
+    const ranged = search.getMockImplementation()!;
+    // INBOX takes three ranges. The first Sent range never answers, so the page's deadline cuts it off.
+    search
+      .mockImplementationOnce(ranged)
+      .mockImplementationOnce(ranged)
+      .mockImplementationOnce(ranged)
+      .mockImplementationOnce(() => new Promise<number[]>(() => {}));
+    vi.useFakeTimers();
+    try {
+      const first = provider.listMessages(
+        { text: 'invoice' },
+        { signal: new AbortController().signal, softDeadlineAt: Date.now() + 15_000 },
+      );
+      await vi.advanceTimersByTimeAsync(15_000);
+      const page = await first;
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-9800']);
+      // A quarter of 500 is still at least 250. Only a page's first range waits long enough to go lower.
+      const cursor = JSON.parse(Buffer.from(page.nextPageToken!, 'base64url').toString('utf8'));
+      expect(cursor).toMatchObject({ folder: 1, span: 250 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps a match of a filtered search when the next range never answers', async () => {

@@ -275,6 +275,20 @@ describe('IMAP date search on a server that searches the whole folder every time
     );
   });
 
+  it('keeps text search ranges at 250 messages when smaller ones are no faster', async () => {
+    // Every search takes 2.4 seconds, past the 2 second pace a range is halved at.
+    const { search, searched } = await slowProvider(
+      { ...yahooLike, msPerMessage: 0.8, matches: [100] },
+      { socketTimeoutMs: 5_000 },
+    );
+
+    let pageToken: string | undefined;
+    for (let page = 0; page < 3; page++) pageToken = (await search('invoice', pageToken)).nextPageToken;
+
+    const sizes = searched.map((set) => sequenceUids(set, 3_000).length);
+    expect(sizes).toEqual([500, 250, 250]);
+  }, 30_000);
+
   it('searches other criteria only in the messages from those dates', async () => {
     const { search, searched } = await slowProvider({ ...yahooLike, searchCost: 'covered', matches: [2_950, 2_990] });
 
