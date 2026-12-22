@@ -2,7 +2,7 @@ import { CancelledNotificationSchema, InitializeResultSchema, DiscoverResultSche
 import { isInitializeRequest, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server';
 import type { Transport, RequestId } from '@modelcontextprotocol/server';
 import { mcpClientProperties } from '@fluxmail/core/mcp';
-import { captureOperation, type Telemetry } from '../telemetry.js';
+import { captureOperation, CONNECTION_TELEMETRY_EVENT, type Telemetry } from '../telemetry.js';
 
 export { classifyMcpClient, mcpClientProperties, mcpClients } from '@fluxmail/core/mcp';
 export type { McpClient, McpClientProperties } from '@fluxmail/core/mcp';
@@ -59,20 +59,9 @@ export function trackMcpInitialization(transport: Transport, telemetry: Telemetr
     const finishActivity = telemetry.beginActivity?.();
     try {
       await send(message, options);
-      if (entry.operation === 'server/discover') {
-        captureOperation(telemetry, {
-          productSurface: 'mcp',
-          operation: entry.operation,
-          outcome: success ? 'success' : 'error',
-          durationMs: performance.now() - entry.started,
-          transport: kind,
-          ...(!success ? { errorCode: 'invalid_request' } : {}),
-          properties: { ...client },
-        });
-      }
       if (success) {
         try {
-          telemetry.capture('mcp client connected', {
+          telemetry.capture(CONNECTION_TELEMETRY_EVENT, {
             product_surface: 'mcp',
             operation: entry.operation,
             outcome: 'success',
@@ -82,6 +71,16 @@ export function trackMcpInitialization(transport: Transport, telemetry: Telemetr
         } catch {
           // Analytics must not affect the protocol response.
         }
+      } else if (entry.operation === 'server/discover') {
+        captureOperation(telemetry, {
+          productSurface: 'mcp',
+          operation: entry.operation,
+          outcome: 'error',
+          durationMs: performance.now() - entry.started,
+          transport: kind,
+          errorCode: 'invalid_request',
+          properties: { ...client },
+        });
       }
     } finally {
       finishActivity?.();

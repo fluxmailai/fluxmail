@@ -21,7 +21,7 @@ Fluxmail sends at most 10 failed `operation completed` events an hour with the s
 
 ### MCP client identity
 
-After the SDK validates a legacy MCP `initialize` or modern `server/discover` request and sends a successful response, Fluxmail records `mcp client connected`. Failed requests, tool listing, tool calls, and `notifications/initialized` do not produce this connection event. Each successful initialization or discovery can produce an event, including repeated probes. Modern clients can call tools without discovery; those calls do not produce a connection event, but their operation events still carry the client properties.
+After the SDK validates a legacy MCP `initialize` or modern `server/discover` request and sends a successful response, Fluxmail records `mcp client connected`. Failed requests, tool listing, tool calls, and `notifications/initialized` do not produce this connection event. A running server sends the event once a day, in `America/New_York`, for each transport, client name, client version and protocol version, so a client that reconnects for every request counts once. Every stdio launch is a new process and sends its own. Modern clients can call tools without discovery; those calls do not produce a connection event, but their operation events still carry the client properties.
 
 The `mcp_client` property comes from `initialize.params.clientInfo.name` for legacy clients and the per-request `io.modelcontextprotocol/clientInfo` metadata for modern discovery. MCP tool events read the tool call's `io.modelcontextprotocol/clientInfo` metadata for modern requests and the connection's `initialize` request for legacy stdio clients. Legacy HTTP is stateless, so its tool calls carry no client name and report `unknown`. Fluxmail trims whitespace, lowercases the name, and replaces runs of spaces, underscores, and hyphens with an underscore before checking exact aliases. It does not use substring matching or inspect parent processes or environment variables to identify a client. Names longer than 128 characters are classified as `other`. `mcp_client_name` carries the reported name with surrounding whitespace removed. It is omitted when the name is missing, blank, not a string, or longer than 128 characters. `mcp_client_version` carries the reported `clientInfo.version` the same way, up to 64 characters.
 
@@ -31,13 +31,13 @@ The fixed categories are `claude`, `claude_desktop`, `claude_code`, `codex`, `cu
 
 Client titles, capabilities, user-agent headers, and request or session IDs are not sent; `preview_send` records only whether its result offered the send confirmation card, which depends on the declared capabilities. Client identity is self-reported and may be inaccurate, and a custom client can put any text in its name or version. MCP tool, `server/discover` and `send_confirmation_card` operation events carry the same client and protocol properties. CLI and REST events do not.
 
-Collection begins when an installation upgrades to a package release containing this event and has telemetry enabled. Older installations and disabled telemetry are not covered, and there is no historical backfill. Connection event totals count successful initializations and discovery requests, not unique people or installations. Tool events from earlier releases have no client properties.
+Collection begins when an installation upgrades to a package release containing this event and has telemetry enabled. Older installations and disabled telemetry are not covered, and there is no historical backfill. Connection event totals do not count unique people or installations. Releases through 0.37.0 sent one for every successful initialization and discovery request. Tool events from earlier releases have no client properties.
 
 ### Operation properties
 
 The `operation` property contains the CLI command path, MCP tool name, or REST OpenAPI operation ID. A host loading the MCP Apps send confirmation card reports `send_confirmation_card`. This keeps the event schema consistent while preserving the name used by each interface. The browser callback that finishes a hosted OAuth connection reports `completeHostedConnection` on the `rest` surface, because that request, not the command that printed the link, is where the mailbox is connected.
 
-`server/discover` also records an MCP operation event when the connected SDK transport sends its response, with outcome, duration, transport, client properties, and `invalid_request` for a rejected discovery. Requests rejected by the SDK before a server instance is connected do not produce this event. No protocol metadata or request contents are collected.
+A rejected `server/discover` records an MCP operation event with `invalid_request` when the connected SDK transport sends its response, with its duration, transport and client properties. A successful one records only `mcp client connected`. Requests rejected by the SDK before a server instance is connected do not produce this event. No protocol metadata or request contents are collected.
 
 MCP OAuth requests report on the `rest` surface as `oauthRegister`, `oauthClientMetadata`, `oauthAuthorize`, `oauthConsent`, `oauthToken`, and `oauthRevoke`. Errors carry the OAuth error code, such as `invalid_grant` or `invalid_scope`, or a fixed code such as `expired_request` or `cross_origin`. `oauthAuthorize` records `client_kind` as `registered` or `metadata_document`. `oauthClientMetadata` runs when Fluxmail fetches a client metadata document and records `metadata_source` as `fetched` or `stale`. `oauthConsent` records `step` as `sign_in` or `approve` and, once the member decides, `consent` as `approved` or `denied`. `oauthToken` records `grant_type` as `authorization_code` or `refresh_token`. These events never include client IDs or URLs, redirect URIs, state, codes, tokens, scopes, mailbox IDs, email addresses, or passwords.
 
@@ -180,7 +180,7 @@ Telemetry does not include:
 - Attachment names, local file paths, or downloaded content
 - OAuth credentials, API keys, license keys, passwords, or config values
 - Error messages, stack traces, or provider responses
-- Raw MCP client names, versions, titles, capabilities, user-agent headers, or request and session IDs
+- MCP client titles, capabilities, user-agent headers, or request and session IDs
 
 ## Turn telemetry off
 
