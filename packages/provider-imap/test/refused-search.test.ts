@@ -66,8 +66,8 @@ interface Replies {
   listing?: string;
   /** UIDs a search matches. */
   matches?: number[];
-  /** Messages the server says each folder holds. */
-  exists?: number;
+  /** Folders that hold no messages. */
+  empty?: string[];
   /** Metadata replies to answer with only flags, as for a message being expunged. */
   flagsOnly?: number;
   rows?: ImapMessageLocation[];
@@ -78,7 +78,7 @@ async function mailbox({
   search = () => undefined,
   listing,
   matches = [1],
-  exists = 1,
+  empty = [],
   flagsOnly = 0,
   rows = [stored],
 }: Replies) {
@@ -110,7 +110,7 @@ async function mailbox({
           const path = /"([^"]*)"|(\S+)$/.exec(words.slice(1).join(' '))!;
           open = path[1] ?? path[2]!;
           socket.write(
-            `* ${exists} EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`,
+            `* ${empty.includes(open) ? 0 : 1} EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`,
           );
         } else if (command.includes('SEARCH')) {
           const refusal = search(open, searched.filter((folder) => folder === open).length);
@@ -275,8 +275,19 @@ describe('a search the server refuses', () => {
     });
   });
 
+  it('fails a search that finds nothing after a folder refused it', async () => {
+    const { provider } = await mailbox({ search: () => 'NO Server error', empty: ['Archive'] });
+    await expect(provider.listMessages({ text: 'invoice' }, deadlinePage())).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      failure: { phase: 'search', reason: 'server_no' },
+    });
+  });
+
   it('has nothing to miss in an empty folder', async () => {
-    const { provider } = await mailbox({ search: () => 'NO Nothing to search', exists: 0 });
+    const { provider } = await mailbox({
+      search: () => 'NO Nothing to search',
+      empty: ['INBOX', 'Archive', 'Sent Messages', 'Projects'],
+    });
     await expect(provider.listMessages({ text: 'invoice' }, deadlinePage())).resolves.toMatchObject({
       items: [],
       exhausted: true,

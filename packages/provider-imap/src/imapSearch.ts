@@ -292,6 +292,7 @@ export abstract class ImapSearch extends ImapMessages {
     const closes = this.closes;
     let foldersSkipped = 0;
     let skipped: EmailError | undefined;
+    let firstRefusal: SearchRefusedError | undefined;
     // Messages this page's folders hold that the server gave no readable reply for.
     let unreadable = 0;
     let incompleteReason: 'scan_limit' | 'time_limit' | undefined;
@@ -634,6 +635,7 @@ export abstract class ImapSearch extends ImapMessages {
       }
       if (refused) {
         skipped ??= refused;
+        firstRefusal ??= refused;
         foldersSkipped += 1;
         diagnostics.push(searchUnavailable(path));
         if (items.length === itemsBefore) continue;
@@ -645,6 +647,8 @@ export abstract class ImapSearch extends ImapMessages {
     // the folder limit or its deadline goes on from the next folder.
     const noneOpened = !foldersScanned && (!page?.pageToken || cursor.noneOpened === true);
     if (skipped && noneOpened && !nextCursor) throw skipped;
+    // An empty page would read as no matches, though the server never searched some of the mail.
+    if (firstRefusal && !items.length && !nextCursor && !page?.pageToken) throw firstRefusal;
     const anySkipped = foldersSkipped > 0 || unreadable > 0 || cursor.skipped === true;
     if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true, ...(noneOpened ? { noneOpened } : {}) };
 
