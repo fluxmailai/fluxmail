@@ -92,6 +92,13 @@ export const SEARCH_WINDOW_UIDS = 2_000;
 /** A text search's first range. A server without a text index reads every message in it. */
 export const SEARCH_WINDOW_TEXT_UIDS = 500;
 export const SEARCH_WINDOW_MIN_UIDS = 250;
+/**
+ * The smallest range of a text search. A server without a text index can take
+ * longer than a page has to read 250 messages' bodies, such as older mail with
+ * large attachments. A text search goes below SEARCH_WINDOW_MIN_UIDS only after
+ * a first range of that size never answered, where the search used to stop.
+ */
+export const SEARCH_WINDOW_TEXT_MIN_UIDS = 50;
 export const SEARCH_WINDOW_MAX_UIDS = 32_000;
 /**
  * A range grows fourfold after an answer faster than a quarter of this, and
@@ -141,12 +148,16 @@ interface SearchWindows {
 export async function searchWindows(
   client: ImapFlow,
   searches: SearchObject[],
-  folder: { topUid: number; openTop: boolean; maxSpan: number; byFetch: FetchAnswers },
+  folder: { topUid: number; openTop: boolean; minSpan: number; maxSpan: number; byFetch: FetchAnswers },
   time: { deadlineAt: number; raceDeadline: boolean; firstRangeMs: number },
   read: (uids: number[], span: number, nextUpper: number) => Promise<boolean>,
   firstSpan: number,
   signal?: AbortSignal,
 ): Promise<SearchWindows> {
+  // Some servers, such as Yahoo's, take as long to search a few messages as many, so a slow range only shrinks
+  // to the usual smallest. A range goes below it only after a range that size never answered in a page's first
+  // range time, or grows from one that did. Those ranges may shrink to the search's own smallest.
+  const floorOf = (current: number) => (current < SEARCH_WINDOW_MIN_UIDS ? folder.minSpan : SEARCH_WINDOW_MIN_UIDS);
   let span = firstSpan;
   let upper = folder.topUid;
   let open = folder.openTop;
@@ -170,11 +181,18 @@ export async function searchWindows(
       if (answer === undefined) {
         // A range cut off as it started says nothing about the server's pace.
         const slow = Date.now() - started >= SEARCH_WINDOW_TARGET_MS;
+        // The first range of a page had as long as any range gets. When even the usual smallest range never
+        // answered in that time, a search that can go smaller starts the next page at its own smallest.
+        const hadFullTime = !finished && time.firstRangeMs > 0 && Date.now() - started >= time.firstRangeMs;
+        const next =
+          hadFullTime && span <= SEARCH_WINDOW_MIN_UIDS
+            ? folder.minSpan
+            : Math.max(floorOf(span), Math.floor(span / 4));
         return {
-          span: slow ? Math.max(SEARCH_WINDOW_MIN_UIDS, Math.floor(span / 4)) : span,
+          span: slow ? next : span,
           ...(open ? {} : { upperUid: upper }),
           abandoned: true,
-          stuck: !finished && span <= SEARCH_WINDOW_MIN_UIDS && Date.now() - started >= time.firstRangeMs,
+          stuck: hadFullTime && span <= folder.minSpan,
         };
       }
       // A range ending in * always includes the folder's last message, even one below the range.
@@ -194,7 +212,7 @@ export async function searchWindows(
       // Keep the span, so the first range that matches the dates doesn't search more than the server has
       // been seen to answer in time.
     } else if (elapsed < SEARCH_WINDOW_TARGET_MS / 4) span = Math.min(folder.maxSpan, span * 4);
-    else if (elapsed > SEARCH_WINDOW_TARGET_MS) span = Math.max(SEARCH_WINDOW_MIN_UIDS, Math.floor(span / 2));
+    else if (elapsed > SEARCH_WINDOW_TARGET_MS) span = Math.max(floorOf(span), Math.floor(span / 2));
     upper = lower - 1;
     open = false;
     const done = matches?.length
@@ -210,7 +228,7 @@ export async function searchWindows(
     if (now >= time.deadlineAt) return { span, upperUid: upper, timedOut: true };
     if (msPerUid > 0) {
       const fits = Math.floor(((time.deadlineAt - now) * SEARCH_WINDOW_TIME_SHARE) / msPerUid);
-      if (fits < SEARCH_WINDOW_MIN_UIDS) return { span, upperUid: upper, timedOut: true };
+      if (fits < floorOf(span)) return { span, upperUid: upper, timedOut: true };
       span = Math.min(span, fits);
     }
   }

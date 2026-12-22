@@ -35,6 +35,7 @@ import {
   SEARCH_WINDOW_UIDS,
   SEARCH_WINDOW_TEXT_UIDS,
   SEARCH_WINDOW_MIN_UIDS,
+  SEARCH_WINDOW_TEXT_MIN_UIDS,
   SEARCH_WINDOW_MAX_UIDS,
   SEARCH_FIRST_WINDOW_MS,
   searchWindows,
@@ -321,6 +322,7 @@ export abstract class ImapSearch extends ImapMessages {
             const gmailRaw = client.capabilities.has('X-GM-EXT-1');
             const mailbox = client.mailbox || undefined;
             const firstSpan = query.text ? SEARCH_WINDOW_TEXT_UIDS : SEARCH_WINDOW_UIDS;
+            const minSpan = query.text ? SEARCH_WINDOW_TEXT_MIN_UIDS : SEARCH_WINDOW_MIN_UIDS;
             // Gmail indexes its search. Other servers may read every message, so a
             // large folder is searched in UID ranges that each finish quickly.
             const windowed =
@@ -474,6 +476,7 @@ export abstract class ImapSearch extends ImapMessages {
                     topUid: upperUid ?? mailbox.uidNext - 1,
                     // An open connection learns of new mail but not of its UIDs.
                     openTop: upperUid === undefined,
+                    minSpan,
                     maxSpan,
                     byFetch,
                   },
@@ -487,9 +490,7 @@ export abstract class ImapSearch extends ImapMessages {
                     span = current;
                     return readCandidates(matches, nextUpper);
                   },
-                  resumed?.span === undefined
-                    ? firstSpan
-                    : Math.min(maxSpan, Math.max(SEARCH_WINDOW_MIN_UIDS, resumed.span)),
+                  resumed?.span === undefined ? firstSpan : Math.min(maxSpan, Math.max(minSpan, resumed.span)),
                   page.signal,
                 );
                 span = windows.span;
