@@ -18,6 +18,7 @@ import {
   isGone,
 } from './body.js';
 import { mapImapError } from './errors.js';
+import { untilDeadline } from './searchWindows.js';
 import type { ImapMessageLocation } from './types.js';
 import { POSTAL_OPTIONS } from './limits.js';
 import { imapStep, justChecked } from './imapConnection.js';
@@ -431,6 +432,12 @@ export abstract class ImapMessages extends ImapFolders {
       snippetDiagnostics?: SearchDiagnostic[];
       searchContextText?: string;
       searchContextDiagnostics?: SearchDiagnostic[];
+      /**
+       * Stop waiting for the preview and search context at this time and report them unavailable. onTextLate then
+       * runs, and the caller must close the connection.
+       */
+      textDeadlineAt?: number;
+      onTextLate?: () => void;
       signal?: AbortSignal;
       includeHeaders?: boolean;
       draftId?: string;
@@ -489,11 +496,19 @@ export abstract class ImapMessages extends ImapFolders {
     };
     if ((options.snippet || options.searchContextText) && fetched.bodyStructure) {
       try {
-        const enrichment = await downloadListBody(client, fetched.uid, parts, {
+        const reading = downloadListBody(client, fetched.uid, parts, {
           snippet: options.snippet ?? false,
           structure: fetched.bodyStructure,
           ...(options.searchContextText ? { searchContextText: options.searchContextText } : {}),
         });
+        const enrichment =
+          options.textDeadlineAt === undefined
+            ? await reading
+            : await untilDeadline(client, reading, options.textDeadlineAt);
+        if (!enrichment) {
+          options.onTextLate?.();
+          throw new Error('The message text ran past the deadline.');
+        }
         if (enrichment.snippet !== undefined) message.snippet = enrichment.snippet;
         if (enrichment.searchContext !== undefined) message.searchContext = enrichment.searchContext;
       } catch {

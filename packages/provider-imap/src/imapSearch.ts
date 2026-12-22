@@ -445,23 +445,29 @@ export abstract class ImapSearch extends ImapMessages {
                   break candidateLoop;
                 }
                 const messageDiagnostics: SearchDiagnostic[] = [];
-                const reading = this.toMessage(client, path, uidValidity, fetched, {
+                let textLate = false;
+                const message = await this.toMessage(client, path, uidValidity, fetched, {
                   snippet: page?.includeSnippet === true && perMessageReads,
                   snippetDiagnostics: messageDiagnostics,
                   ...(page?.includeSearchContext && query.text
                     ? { searchContextText: query.text, searchContextDiagnostics: messageDiagnostics }
                     : {}),
+                  ...(searchClient && page?.softDeadlineAt !== undefined
+                    ? {
+                        textDeadlineAt: Math.max(page.softDeadlineAt, Date.now() + TEXT_MIN_MS),
+                        onTextLate: () => {
+                          textLate = true;
+                        },
+                      }
+                    : {}),
                   signal: page?.signal,
                   ...(stored ? { existing: stored.get(uid) ?? null } : {}),
                   pendingSaves,
                 });
-                // A message whose text runs on past the deadline is left to the next page, which reads it first. A
-                // page's first message is always waited for, so every page moves forward.
-                const message =
-                  perMessageReads && items.length > 0 && searchClient && page?.softDeadlineAt !== undefined
-                    ? await untilDeadline(client, reading, Math.max(page.softDeadlineAt, Date.now() + TEXT_MIN_MS))
-                    : await reading;
-                if (!message) {
+                const lostText = perMessageReads && searchClient && (textLate || client.usable === false);
+                // The next page reads this message's text again. A page's first message stays on it without its
+                // text, so a message whose text never arrives can't stop the search.
+                if (lostText && items.length > 0) {
                   connectionSpent = true;
                   nextCursor = resumeAt(uid);
                   incompleteReason = 'time_limit';
@@ -469,6 +475,15 @@ export abstract class ImapSearch extends ImapMessages {
                 }
                 diagnostics.push(...messageDiagnostics);
                 items.push(message);
+                if (lostText) {
+                  connectionSpent = true;
+                  const next = uids[index + 1];
+                  if (next !== undefined) {
+                    nextCursor = resumeAt(next);
+                    incompleteReason = 'time_limit';
+                  }
+                  break candidateLoop;
+                }
                 if (page?.includeSnippet === true && !perMessageReads) previews.push({ message, fetched });
               }
               // A page that read its last candidate at the scan limit starts the next one below them.

@@ -53,8 +53,8 @@ interface SlowServer {
   fetchMsPerMessage?: (uid: number) => number;
   /** How long the server takes to send each message's preview, one after another. It sends them at once without it. */
   previewMsPerMessage?: number | ((uid: number) => number);
-  /** Drops the connection when a preview is asked for. */
-  dropOnPreview?: boolean;
+  /** Drops the connection when this message's preview is asked for. */
+  dropOnPreviewOf?: number;
   /**
    * With folder, every search takes as long as one of the whole folder, however few messages it covers,
    * like Yahoo's and AOL's servers.
@@ -71,7 +71,7 @@ async function startServer({
   msPerMessage,
   fetchMsPerMessage = () => 0,
   previewMsPerMessage = 0,
-  dropOnPreview = false,
+  dropOnPreviewOf,
   searchCost = 'covered',
   dayOf = () => 1,
 }: SlowServer) {
@@ -117,11 +117,11 @@ async function startServer({
             cost(searchCost === 'folder' ? sequenceUids('1:*', messages) : covered, costOf),
           ).unref();
         } else if (command.startsWith('UID FETCH') && command.includes('BODY.PEEK[TEXT]')) {
-          if (dropOnPreview) {
+          const uids = sequenceUids(words[2]!, messages).sort((a, b) => a - b);
+          if (dropOnPreviewOf !== undefined && uids.includes(dropOnPreviewOf)) {
             socket.destroy();
             return;
           }
-          const uids = sequenceUids(words[2]!, messages).sort((a, b) => a - b);
           for (const [index, uid] of uids.entries()) {
             const text = `Preview ${uid}`;
             setTimeout(
@@ -438,7 +438,7 @@ describe('IMAP list with previews on a server that sends message text slowly', (
       messages: 3_000,
       matches: [100, 2_900, 3_000],
       msPerMessage: 0,
-      dropOnPreview: true,
+      dropOnPreviewOf: 3_000,
     });
 
     const page = await search('invoice', undefined, { includeSnippet: true });
@@ -468,10 +468,33 @@ describe('IMAP list with previews on a server that sends message text slowly', (
     expect(Date.now() - startedAt).toBeLessThan(6_500);
     expect(page.items.map((message) => message.subject)).toEqual(['Invoice 60']);
     expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
-    // The next page reads that message first, however long it takes.
+    // The next page reads that message first. Its text runs late there too, so the page returns it without its
+    // context and the search goes on below it.
     const next = await search('invoice', page.nextPageToken, { includeSearchContext: true });
-    expect(next.items[0]?.subject).toBe('Invoice 50');
+    expect(next.items.map((message) => [message.subject, message.searchContext?.status])).toEqual([
+      ['Invoice 50', 'unavailable'],
+    ]);
+    const last = await search('invoice', next.nextPageToken);
+    expect(last.items.map((message) => message.subject)).toEqual(['Invoice 40']);
   }, 30_000);
+
+  it('keeps the messages read before the connection drops while it sends search context', async () => {
+    // More matches than the first metadata fetch reads, so going on after the drop would need the connection.
+    const matches = Array.from({ length: 40 }, (_, index) => index + 1);
+    const { search } = await slowProvider({ messages: 60, matches, msPerMessage: 0, dropOnPreviewOf: 36 });
+    const options = { includeSearchContext: true, pageSize: 30 };
+
+    const page = await search('invoice', undefined, options);
+    expect(page.items.map((message) => message.subject)).toEqual([40, 39, 38, 37].map((uid) => `Invoice ${uid}`));
+    expect(page).toMatchObject({ exhausted: false, incomplete: true });
+
+    const next = await search('invoice', page.nextPageToken, options);
+    expect(next.items.map((message) => [message.subject, message.searchContext?.status])).toEqual([
+      ['Invoice 36', 'unavailable'],
+    ]);
+    const last = await search('invoice', next.nextPageToken, options);
+    expect(last.items[0]?.subject).toBe('Invoice 35');
+  });
 
   it('waits for previews that finish soon after the soft deadline', async () => {
     // Listing the ten messages takes most of the page's time, and their previews end just past it.

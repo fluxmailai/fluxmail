@@ -7,7 +7,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 ### Fixed
 
 - [IMAP] Keep a text search going on a mail server that reads every message to search it, when searching 250 messages takes longer than a page allows. Before, the search stopped with a `search_timeout` error that asked for a narrower search, and asking for the same page again failed the same way ([#458](https://github.com/fluxmailai/fluxmail/pull/458))
-- [IMAP] Return the messages a list or search page has already read when a slow mail server hasn't sent all of their previews in time, or drops the connection while sending them. Each missing preview has a `snippet_unavailable` warning. A search with `includeSearchContext` leaves a message whose text runs late to the next page. Before, the whole page failed, usually with a `search_timeout` error
+- [IMAP] Return the messages a list or search page has already read when a slow mail server hasn't sent all of their previews in time, or drops the connection while sending them. Each missing preview has a `snippet_unavailable` warning. With `includeSearchContext`, a message whose text runs late moves to the next page, or comes back without its context when it's the first on its page. Before, the whole page failed, usually with a `search_timeout` error
 - [CLI] Without `--timeout`, wait for a send or forward on a local instance to finish and print its result. Before, the command reported `request_timeout` once the request deadline passed, then kept running until the message went out or failed ([#453](https://github.com/fluxmailai/fluxmail/pull/453))
 
 ## [0.37.0] - 2026-12-17
