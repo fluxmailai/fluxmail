@@ -60,6 +60,9 @@ const DEADLINE_FIRST_FETCH_BATCH = 20;
 // server that is about to send it isn't cut off. It keeps the page well inside the
 // hard deadline, which would lose the messages too.
 const TEXT_MIN_MS = 5_000;
+// The search context of a page's first message gets longer, because no later page
+// reads that message again.
+const FIRST_TEXT_MIN_MS = 10_000;
 
 interface Cursor {
   v: 2 | 3;
@@ -454,7 +457,10 @@ export abstract class ImapSearch extends ImapMessages {
                     : {}),
                   ...(searchClient && page?.softDeadlineAt !== undefined
                     ? {
-                        textDeadlineAt: Math.max(page.softDeadlineAt, Date.now() + TEXT_MIN_MS),
+                        textDeadlineAt: Math.max(
+                          page.softDeadlineAt,
+                          Date.now() + (items.length > 0 ? TEXT_MIN_MS : FIRST_TEXT_MIN_MS),
+                        ),
                         onTextLate: () => {
                           textLate = true;
                         },

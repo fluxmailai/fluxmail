@@ -63,6 +63,14 @@ export function watchConnectionErrors(client: ImapFlow): void {
   });
 }
 
+/**
+ * The error for a connection that closed without failing a command, in ImapFlow's form. The connection ID lets
+ * mapImapError report why it closed.
+ */
+export function connectionGone(client: ImapFlow): Error {
+  return Object.assign(new Error('Connection not available'), { code: 'NoConnection', cid: client.id });
+}
+
 /** The error that closed the connection, for ImapFlow's "connection is gone" errors. */
 function closeCause(error: unknown): Error | undefined {
   const value = error as { code?: unknown; cid?: unknown } | undefined;

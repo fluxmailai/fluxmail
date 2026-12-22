@@ -1,6 +1,6 @@
 import { ImapFlow, type SearchObject } from 'imapflow';
 import { EmailError } from '@fluxmail/core';
-import { mapImapError } from './errors.js';
+import { connectionGone, mapImapError } from './errors.js';
 
 /** The mail server didn't answer a search in time. */
 export function searchTimeout(): EmailError {
@@ -274,7 +274,12 @@ export function answeredByFetch(search: SearchObject, byFetch: FetchAnswers): bo
  * the whole folder, while reading arrival dates takes a fraction of a second.
  */
 export async function matchingUids(client: ImapFlow, search: SearchObject, byFetch: FetchAnswers): Promise<number[]> {
-  if (!answeredByFetch(search, byFetch)) return (await client.search(search, { uid: true })) || [];
+  if (!answeredByFetch(search, byFetch)) {
+    const found = await client.search(search, { uid: true });
+    // On a closed connection ImapFlow answers without searching, which must not read as no matches.
+    if (found === undefined || client.mailbox === false) throw connectionGone(client);
+    return found || [];
+  }
   // Some servers refuse a message-number range in an empty folder. The caller refreshed the count.
   if (typeof search.uid !== 'string' && client.mailbox && client.mailbox.exists === 0) return [];
   const inSet = typeof search.uid === 'string' ? uidSetMatcher(search.uid) : () => true;

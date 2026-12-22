@@ -178,11 +178,12 @@ const SOFT_BUDGET_MS = 1_500;
 interface ProviderSettings {
   socketTimeoutMs?: number;
   searchConnectionIdleMs?: number;
+  store?: ImapStateStore;
 }
 
 async function slowProvider(
   options: SlowServer,
-  { socketTimeoutMs = SOCKET_TIMEOUT_MS, searchConnectionIdleMs }: ProviderSettings = {},
+  { socketTimeoutMs = SOCKET_TIMEOUT_MS, searchConnectionIdleMs, store = new MemoryStore() }: ProviderSettings = {},
 ) {
   const { server, port, searched, connections } = await startServer(options);
   running = server;
@@ -194,7 +195,7 @@ async function slowProvider(
       smtp: { host: 'smtp.example.com', port: 587, security: 'starttls', user: 'me', password: 'secret' },
       saveSent: true,
     },
-    store: new MemoryStore(),
+    store,
     imapFactory: (imapOptions) =>
       new ImapFlow({
         ...imapOptions,
@@ -468,15 +469,51 @@ describe('IMAP list with previews on a server that sends message text slowly', (
     expect(Date.now() - startedAt).toBeLessThan(6_500);
     expect(page.items.map((message) => message.subject)).toEqual(['Invoice 60']);
     expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
-    // The next page reads that message first. Its text runs late there too, so the page returns it without its
-    // context and the search goes on below it.
+    // The next page reads that message first and waits longer for it.
     const next = await search('invoice', page.nextPageToken, { includeSearchContext: true });
-    expect(next.items.map((message) => [message.subject, message.searchContext?.status])).toEqual([
+    expect(next.items[0]?.subject).toBe('Invoice 50');
+    expect(next.items[0]?.searchContext?.status).not.toBe('unavailable');
+  }, 30_000);
+
+  it("goes on below a page's first message when its search context never arrives", async () => {
+    const { search } = await slowProvider(
+      {
+        messages: 60,
+        matches: [40, 50],
+        msPerMessage: 0,
+        previewMsPerMessage: (uid) => (uid === 50 ? 60_000 : 0),
+      },
+      { socketTimeoutMs: 15_000 },
+    );
+
+    const page = await search('invoice', undefined, { includeSearchContext: true });
+
+    expect(page.items.map((message) => [message.subject, message.searchContext?.status])).toEqual([
       ['Invoice 50', 'unavailable'],
     ]);
-    const last = await search('invoice', next.nextPageToken);
-    expect(last.items.map((message) => message.subject)).toEqual(['Invoice 40']);
+    const next = await search('invoice', page.nextPageToken);
+    expect(next.items.map((message) => message.subject)).toEqual(['Invoice 40']);
   }, 30_000);
+
+  it('fails instead of skipping older messages when the connection drops between commands', async () => {
+    // Neither match has an attachment, so the page is still empty when the connection drops.
+    class DroppingStore extends MemoryStore {
+      async findByLocations() {
+        for (const socket of sockets) socket.destroy();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return [];
+      }
+    }
+    const { search } = await slowProvider(
+      { messages: 3_000, matches: [100, 3_000], msPerMessage: 0 },
+      { store: new DroppingStore() },
+    );
+
+    const error = await search({ text: 'invoice', hasAttachment: true }).catch((error: unknown) => error);
+
+    if (!isEmailError(error)) throw new Error('The search did not fail.');
+    expect(error.failure).toMatchObject({ phase: 'search', reason: 'connection_reset' });
+  });
 
   it('keeps the messages read before the connection drops while it sends search context', async () => {
     // More matches than the first metadata fetch reads, so going on after the drop would need the connection.
