@@ -110,6 +110,7 @@ export function mapImapError(error: unknown, phase?: FailurePhase, secure = fals
     authenticationFailed?: boolean;
     serverResponseCode?: string;
     response?: unknown;
+    executedCommand?: string;
     responseCode?: number;
     command?: string;
     message?: string;
@@ -128,7 +129,8 @@ export function mapImapError(error: unknown, phase?: FailurePhase, secure = fals
   const network = networkFailure(cause ?? error);
   const replied = replyCode(value);
   // A read stores nothing, so its quota is a limit on commands or bandwidth, which passes, and not on storage.
-  const sentCode = replied === 'OVERQUOTA' && (phase === 'fetch' || phase === 'search') ? 'LIMIT' : replied;
+  const read = phase === 'search' || /^\S+ (?:UID )?FETCH /i.test(value?.executedCommand ?? '');
+  const sentCode = read && replied === 'OVERQUOTA' ? 'LIMIT' : replied;
   const responseCode = sentCode ? (FAILURE_RESPONSE_CODES.find((code) => code === sentCode) ?? 'other') : undefined;
   const failure: ProviderFailure = {
     ...base,

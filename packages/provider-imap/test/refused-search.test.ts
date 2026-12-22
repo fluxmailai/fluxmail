@@ -58,12 +58,14 @@ afterEach(async () => {
 
 interface Replies {
   /**
-   * The status reply to a search in this folder, such as `NO Server error`. Undefined answers with `matches`. `asked`
-   * counts the searches of the folder before this one.
+   * The status reply to a search in this folder, such as `NO Server error`. Undefined answers with `matches`, and
+   * `silence` never answers. `asked` counts the searches of the folder before this one.
    */
   search?: (folder: string, asked: number) => string | undefined;
   /** The status reply to a FETCH that lists a folder's UIDs. */
   listing?: string;
+  /** The status reply to a FETCH of a whole message. */
+  body?: string;
   /** UIDs a search matches. */
   matches?: number[];
   /** Folders that hold no messages. */
@@ -77,6 +79,7 @@ interface Replies {
 async function mailbox({
   search = () => undefined,
   listing,
+  body: refusedBody,
   matches = [1],
   empty = [],
   flagsOnly = 0,
@@ -115,6 +118,7 @@ async function mailbox({
         } else if (command.includes('SEARCH')) {
           const refusal = search(open, searched.filter((folder) => folder === open).length);
           searched.push(open);
+          if (refusal === 'silence') continue;
           socket.write(
             refusal
               ? `${tag} ${refusal}\r\n`
@@ -128,6 +132,8 @@ async function mailbox({
             socket.write(`${tag} OK done\r\n`);
           } else if (uidOnly) {
             socket.write(`* 1 FETCH (UID 1 INTERNALDATE "01-Dec-2026 10:00:00 +0000")\r\n${tag} OK done\r\n`);
+          } else if (refusedBody && /BODY(\.PEEK)?\[\]/.test(command)) {
+            socket.write(`${tag} ${refusedBody}\r\n`);
           } else if (command.includes('BODY[]')) {
             const body = source(open);
             socket.write(`* 1 FETCH (UID 1 BODY[] {${Buffer.byteLength(body)}}\r\n${body})\r\n${tag} OK done\r\n`);
@@ -213,11 +219,11 @@ describe('a search the server refuses', () => {
     });
   });
 
-  it('listens to a connection once, however many searches it runs', async () => {
+  it('leaves no listeners on a connection that is lent again', async () => {
     const { provider, clients } = await mailbox({ matches: [] });
     for (let index = 0; index < 12; index++) await provider.listMessages({ text: `invoice ${index}` });
     expect(clients).toHaveLength(1);
-    expect(clients[0]!.listenerCount('response')).toBe(1);
+    expect(clients[0]!.listenerCount('response')).toBe(0);
   });
 
   it('keeps the stored ID of a message it was looking for', async () => {
@@ -281,6 +287,16 @@ describe('a search the server refuses', () => {
       code: 'provider_unavailable',
       failure: { phase: 'search', reason: 'server_no' },
     });
+  });
+
+  it('still stops at the deadline in the folder after one that refused', async () => {
+    const { provider } = await mailbox({ search: (folder) => (folder === 'INBOX' ? 'NO Server error' : 'silence') });
+    const page = await provider.listMessages(
+      { text: 'invoice' },
+      { signal: AbortSignal.timeout(3_000), softDeadlineAt: Date.now() + 300 },
+    );
+    expect(page).toMatchObject({ items: [], exhausted: false, incompleteReason: 'time_limit' });
+    expect(page.nextPageToken).toBeDefined();
   });
 
   it('has nothing to miss in an empty folder', async () => {
@@ -367,5 +383,12 @@ describe('a folder listing the server refuses', () => {
     const error = await provider.listMessages({}, deadlinePage()).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ code: 'provider_unavailable' });
     expect((error as { failure?: unknown }).failure).toEqual({ provider: 'imap', phase: 'search', ...failure });
+  });
+  it('reports a bandwidth quota that stops a message being read as a limit', async () => {
+    const { provider } = await mailbox({ body: 'NO [OVERQUOTA] Too much bandwidth used' });
+    await expect(provider.getMessage('m1')).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      failure: { provider: 'imap', reason: 'server_no', responseCode: 'LIMIT' },
+    });
   });
 });

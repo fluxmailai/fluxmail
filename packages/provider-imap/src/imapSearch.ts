@@ -367,9 +367,10 @@ export abstract class ImapSearch extends ImapMessages {
             // A slow server-side search can outlast the caller's hard deadline, and a
             // server that sends nothing while it searches can outlast the connection.
             // A search in UID ranges stops at the soft deadline. A search of a whole
-            // folder does once this page has finished a folder, and returns what the
+            // folder does once this page has tried another folder, and returns what the
             // page has. The dedicated search connection is closed afterwards.
-            const searchDeadlineAt = searchClient && foldersScanned > 0 ? page?.softDeadlineAt : undefined;
+            const firstTried = foldersScanned + foldersSkipped === 0;
+            const searchDeadlineAt = searchClient && !firstTried ? page?.softDeadlineAt : undefined;
             // Fetch candidates in batches with one UID FETCH each, and look up and save
             // their stored locations once per batch, instead of a round trip per message.
             let msPerCandidate: number | undefined;
@@ -548,7 +549,7 @@ export abstract class ImapSearch extends ImapMessages {
                   {
                     deadlineAt: page.softDeadlineAt,
                     raceDeadline: searchClient !== undefined,
-                    firstRangeMs: foldersScanned === 0 ? SEARCH_FIRST_WINDOW_MS : 0,
+                    firstRangeMs: firstTried ? SEARCH_FIRST_WINDOW_MS : 0,
                   },
                   // A page that stops while reading starts the next one at this page's pace.
                   (matches, current, nextUpper) => {
@@ -561,7 +562,7 @@ export abstract class ImapSearch extends ImapMessages {
                 span = windows.span;
                 if (windows.abandoned) {
                   // The smallest range had as long as any page gives it, so a next page would do no better.
-                  if (windows.stuck && foldersScanned === 0) throw searchTimeout();
+                  if (windows.stuck && firstTried) throw searchTimeout();
                   // The matches of the ranges before are already on the page.
                   nextCursor =
                     windows.upperUid === undefined

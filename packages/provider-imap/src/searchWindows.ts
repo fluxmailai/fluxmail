@@ -38,29 +38,30 @@ export async function searchStep<T>(fn: () => Promise<T>): Promise<T> {
  */
 export class SearchRefusedError extends EmailError {}
 
-/** The last NO or BAD reply on each connection that has run a search. */
-const lastRefusals = new WeakMap<ImapFlow, { status: string; code?: string } | undefined>();
-
 /**
  * The UIDs a SEARCH matches in the open folder. ImapFlow resolves false when the server answers NO or BAD, which
  * must not read as no matches, and gives the reply's status and code only in its 'response' event.
  */
 export async function searchUids(client: ImapFlow, search: SearchObject): Promise<number[]> {
-  // One listener for as long as the connection lasts, because one that is lent again runs many searches.
-  if (!lastRefusals.has(client)) {
-    client.on('response', ({ response, code }) => {
-      const status = response.toUpperCase();
-      if (status === 'NO' || status === 'BAD') lastRefusals.set(client, { status, code: code?.toUpperCase() });
-    });
+  let status = 'NO';
+  let code: string | undefined;
+  const onResponse = (reply: { response: string; code?: string }) => {
+    status = reply.response.toUpperCase();
+    code = reply.code?.toUpperCase();
+  };
+  client.on('response', onResponse);
+  let found: number[] | false | undefined;
+  try {
+    found = await client.search(search, { uid: true });
+  } finally {
+    // A connection may be lent again and run many more searches.
+    client.off('response', onResponse);
   }
-  lastRefusals.set(client, undefined);
-  const found = await client.search(search, { uid: true });
   // On a closed connection ImapFlow answers without searching.
   if (found === undefined || client.mailbox === false) throw connectionGone(client);
   if (found) return found;
   // Some servers refuse to search an empty folder.
   if (client.mailbox.exists === 0) return [];
-  const { status, code } = lastRefusals.get(client) ?? { status: 'NO' };
   const reply = new Error(`The mail server refused the search (${code ? `${status} ${code}` : status})`);
   const mapped = mapImapError(Object.assign(reply, { responseStatus: status, serverResponseCode: code }), 'search');
   throw new SearchRefusedError(mapped.code, mapped.message, undefined, mapped.failure);
