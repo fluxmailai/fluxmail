@@ -32,6 +32,39 @@ export async function searchStep<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The last NO or BAD reply on each connection that has run a search. */
+const lastRefusals = new WeakMap<ImapFlow, { status: string; code?: string } | undefined>();
+
+/**
+ * The UIDs a SEARCH matches in the open folder. ImapFlow resolves false when the server answers NO or BAD, which
+ * must not read as no matches, and gives the reply's status and code only in its 'response' event.
+ */
+export async function searchUids(client: ImapFlow, search: SearchObject): Promise<number[]> {
+  // One listener for as long as the connection lasts, because one that is lent again runs many searches.
+  if (!lastRefusals.has(client)) {
+    client.on('response', ({ response, code }) => {
+      const status = response.toUpperCase();
+      if (status === 'NO' || status === 'BAD') lastRefusals.set(client, { status, code: code?.toUpperCase() });
+    });
+  }
+  lastRefusals.set(client, undefined);
+  const found = await client.search(search, { uid: true });
+  // On a closed connection ImapFlow answers without searching.
+  if (found === undefined || client.mailbox === false) throw connectionGone(client);
+  if (found) return found;
+  const { status, code } = lastRefusals.get(client) ?? { status: 'NO' };
+  throw Object.assign(new Error(`The mail server refused the search (${code ? `${status} ${code}` : status})`), {
+    responseStatus: status,
+    serverResponseCode: code,
+  });
+}
+
+/** The server answered a search with NO or BAD. */
+export function searchRefused(error: unknown): error is EmailError {
+  if (!(error instanceof EmailError) || error.failure?.phase !== 'search') return false;
+  return error.failure.reason === 'server_no' || error.failure.reason === 'server_bad';
+}
+
 /**
  * A search for the next word of a text query, or for a query's other criteria
  * after its dates. It covers only the messages that matched the searches before
@@ -274,12 +307,7 @@ export function answeredByFetch(search: SearchObject, byFetch: FetchAnswers): bo
  * the whole folder, while reading arrival dates takes a fraction of a second.
  */
 export async function matchingUids(client: ImapFlow, search: SearchObject, byFetch: FetchAnswers): Promise<number[]> {
-  if (!answeredByFetch(search, byFetch)) {
-    const found = await client.search(search, { uid: true });
-    // On a closed connection ImapFlow answers without searching, which must not read as no matches.
-    if (found === undefined || client.mailbox === false) throw connectionGone(client);
-    return found || [];
-  }
+  if (!answeredByFetch(search, byFetch)) return searchUids(client, search);
   // Some servers refuse a message-number range in an empty folder. The caller refreshed the count.
   if (typeof search.uid !== 'string' && client.mailbox && client.mailbox.exists === 0) return [];
   const inSet = typeof search.uid === 'string' ? uidSetMatcher(search.uid) : () => true;

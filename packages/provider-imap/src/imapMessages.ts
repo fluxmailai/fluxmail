@@ -18,7 +18,7 @@ import {
   isGone,
 } from './body.js';
 import { mapImapError } from './errors.js';
-import { untilDeadline } from './searchWindows.js';
+import { searchUids, untilDeadline } from './searchWindows.js';
 import type { ImapMessageLocation } from './types.js';
 import { POSTAL_OPTIONS } from './limits.js';
 import { imapStep, justChecked } from './imapConnection.js';
@@ -637,8 +637,9 @@ export abstract class ImapMessages extends ImapFolders {
   ): Promise<number | undefined> {
     const messageId = location.messageId;
     if (!messageId) return undefined;
-    const found = await imapStep('search', () => client.search({ header: { 'Message-ID': messageId } }, { uid: true }));
-    if (!found || !found.length) return undefined;
+    // A refused search must fail, because the caller forgets a message that isn't found.
+    const found = await imapStep('search', () => searchUids(client, { header: { 'Message-ID': messageId } }));
+    if (!found.length) return undefined;
     const newest = [...found].sort((a, b) => b - a);
     const stored = this.options.store.findByLocations
       ? await this.options.store.findByLocations(location.mailboxPath, uidValidity, newest)
@@ -671,6 +672,7 @@ export abstract class ImapMessages extends ImapFolders {
     uidValidity: string,
   ): Promise<ImapMessageLocation[]> {
     const listed = locations.filter((location) => location.uidValidity === uidValidity);
+    // A refused search lists none of them here, and each one is then looked up by its own FETCH below.
     const present = new Set(
       listed.length
         ? (await imapStep('search', () =>

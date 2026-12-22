@@ -78,6 +78,17 @@ function closeCause(error: unknown): Error | undefined {
   return typeof value.cid === 'string' ? closeCauses.get(value.cid) : undefined;
 }
 
+/**
+ * The response code in a NO or BAD reply. ImapFlow copies it to serverResponseCode for most commands, but leaves
+ * a refused FETCH with only the parsed reply.
+ */
+function replyCode(value: { serverResponseCode?: string; response?: unknown } | undefined): string | undefined {
+  if (value?.serverResponseCode) return value.serverResponseCode;
+  const reply = value?.response as { attributes?: { section?: { value?: unknown }[] }[] } | undefined;
+  const code = reply?.attributes?.[0]?.section?.[0]?.value;
+  return typeof code === 'string' ? code.trim().toUpperCase() : undefined;
+}
+
 /** RFC 5530 response codes for a login refused for a temporary reason. */
 const TEMPORARY_LOGIN_CODES = new Set(['LIMIT', 'UNAVAILABLE']);
 
@@ -98,6 +109,7 @@ export function mapImapError(error: unknown, phase?: FailurePhase, secure = fals
     responseText?: string;
     authenticationFailed?: boolean;
     serverResponseCode?: string;
+    response?: unknown;
     responseCode?: number;
     command?: string;
     message?: string;
@@ -114,7 +126,9 @@ export function mapImapError(error: unknown, phase?: FailurePhase, secure = fals
   // ImapFlow reports every NO/BAD reply as "Command failed" and puts the server's reason in responseText.
   const detail = value?.responseText ? `${message} (${value.responseStatus ?? 'NO'}: ${value.responseText})` : message;
   const network = networkFailure(cause ?? error);
-  const sentCode = value?.serverResponseCode;
+  const replied = replyCode(value);
+  // A read stores nothing, so its quota is a limit on commands or bandwidth, which passes, and not on storage.
+  const sentCode = replied === 'OVERQUOTA' && (phase === 'fetch' || phase === 'search') ? 'LIMIT' : replied;
   const responseCode = sentCode ? (FAILURE_RESPONSE_CODES.find((code) => code === sentCode) ?? 'other') : undefined;
   const failure: ProviderFailure = {
     ...base,

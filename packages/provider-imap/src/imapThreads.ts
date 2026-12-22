@@ -7,7 +7,7 @@ import {
   UnreadableMessageError,
   fetchMetadata,
 } from './imapMessages.js';
-import { searchTimedOut, searchStep } from './searchWindows.js';
+import { searchRefused, searchStep, searchTimedOut, searchUids } from './searchWindows.js';
 import { ImapSearch } from './imapSearch.js';
 
 // Thread expansion searches each folder for this many message IDs at once. Each
@@ -44,7 +44,8 @@ export abstract class ImapThreads extends ImapSearch {
       unreadable ??= error;
       unreadablePaths.add(path);
     };
-    // A message the server gave no readable reply for, which the thread leaves out as it does those folders.
+    // A message the server gave no readable reply for, or refused to look for after it moved, which the thread
+    // leaves out as it does those folders.
     let unreadableMessage: EmailError | undefined;
     // One at a time, as the mailbox lock would run them anyway.
     const fetchAll = async (locations: ImapMessageLocation[]) => {
@@ -64,7 +65,7 @@ export abstract class ImapThreads extends ImapSearch {
             leaveOut(location.mailboxPath, error);
             continue;
           }
-          if (skipUnreadable && error instanceof UnreadableMessageError) {
+          if (skipUnreadable && (error instanceof UnreadableMessageError || searchRefused(error))) {
             unreadableMessage ??= error;
             continue;
           }
@@ -125,9 +126,9 @@ export abstract class ImapThreads extends ImapSearch {
   /**
    * Searches the account's folders for messages that refer to the thread's messages, and stores them in the
    * thread, until no new identifiers turn up. It is incomplete when the deadline or a search the server didn't
-   * answer in time stopped it first, or a folder couldn't be opened or a message couldn't be read. It stalled when
-   * a search got no answer in time. `joined` maps each message it added to the thread to the thread it was in
-   * before, or to undefined when the search stored it first.
+   * answer in time stopped it first, the server refused a search, or a folder couldn't be opened or a message
+   * couldn't be read. It stalled when a search got no answer in time. `joined` maps each message it added to the
+   * thread to the thread it was in before, or to undefined when the search stored it first.
    */
   private async searchThreadFolders(
     id: string,
@@ -146,6 +147,7 @@ export abstract class ImapThreads extends ImapSearch {
     let incomplete = false;
     let stalled = false;
     let messageLeftOut = false;
+    let refused = false;
     const pastDeadline = () => {
       if (deadlineAt !== undefined && Date.now() >= deadlineAt) incomplete = true;
       return incomplete;
@@ -182,17 +184,20 @@ export abstract class ImapThreads extends ImapSearch {
             const uids = new Set<number>();
             for (let start = 0; start < pending.length; start += THREAD_SEARCH_BATCH) {
               if (start > 0 && pastDeadline()) break;
-              const found = await searchStep(() =>
-                client.search(
-                  {
+              try {
+                const found = await searchStep(() =>
+                  searchUids(client, {
                     or: pending
                       .slice(start, start + THREAD_SEARCH_BATCH)
                       .flatMap((identifier) => HEADER_NAMES.map((name) => ({ header: { [name]: identifier } }))),
-                  },
-                  { uid: true },
-                ),
-              );
-              for (const uid of found || []) uids.add(uid);
+                  }),
+                );
+                for (const uid of found) uids.add(uid);
+              } catch (error) {
+                // The other searches may still find replies.
+                if (!searchRefused(error)) throw error;
+                refused = true;
+              }
             }
             for (const uid of uids) {
               if (pastDeadline()) return;
@@ -233,6 +238,6 @@ export abstract class ImapThreads extends ImapSearch {
       // the next pass starts from what is stored now.
       locations = await this.options.store.listByThreadId(id);
     }
-    return { incomplete: incomplete || messageLeftOut || unreadable.size > 0, stalled, joined };
+    return { incomplete: incomplete || refused || messageLeftOut || unreadable.size > 0, stalled, joined };
   }
 }
