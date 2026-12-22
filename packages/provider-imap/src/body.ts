@@ -14,7 +14,7 @@ import {
   withoutTrailingLineBreaks,
 } from '@fluxmail/core';
 import type { DownloadObject, ImapFlow, MessageStructureObject } from 'imapflow';
-import { mapImapError } from './errors.js';
+import { connectionGone, mapImapError } from './errors.js';
 
 const changedMidRead = new WeakSet<EmailError>();
 
@@ -74,11 +74,7 @@ async function startDownload(
   // ImapFlow resolves {} when no folder is open or the server returns no content.
   const { meta, content } = downloaded;
   if (meta && content) return { meta, content };
-  if (!client.mailbox) {
-    // The connection ID lets mapImapError report why the connection closed.
-    const closed = Object.assign(new Error('Connection not available'), { code: 'NoConnection', cid: client.id });
-    throw mapImapError(closed, 'fetch');
-  }
+  if (!client.mailbox) throw mapImapError(connectionGone(client), 'fetch');
   if (await isGone(client, uid)) throw changedMidReadError();
   throw fetchError(`The IMAP server returned no content for message part ${part}`);
 }
@@ -553,13 +549,15 @@ function decodePreview(raw: Buffer, node: MessageStructureObject, encoding: stri
  * charsets, and messages in a fetch the server rejected, fall back to a
  * download each. Messages without a text part map to undefined. A message
  * whose part couldn't be read, or wasn't read before the deadline, is absent.
+ * Previews go into snippets as they arrive, so a caller that stops waiting has
+ * the ones read so far.
  */
 export async function downloadSnippets(
   client: ImapFlow,
   entries: ListBodyEntry[],
   deadlineAt?: number,
+  snippets = new Map<number, string | undefined>(),
 ): Promise<Map<number, string | undefined>> {
-  const snippets = new Map<number, string | undefined>();
   const groups = new Map<
     string,
     {

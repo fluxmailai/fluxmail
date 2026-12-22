@@ -1,6 +1,6 @@
 import { ImapFlow, type SearchObject } from 'imapflow';
 import { EmailError } from '@fluxmail/core';
-import { mapImapError } from './errors.js';
+import { connectionGone, mapImapError } from './errors.js';
 
 /** The mail server didn't answer a search in time. */
 export function searchTimeout(): EmailError {
@@ -57,8 +57,37 @@ function uidRanges(uids: number[]): string[] {
   return ranges;
 }
 
-/** Connections with a search still running that its caller stopped waiting for. They can't be used again. */
-export const abandonedSearches = new WeakSet<ImapFlow>();
+/** Connections with a command still running that its caller stopped waiting for. They can't be used again. */
+export const abandonedConnections = new WeakSet<ImapFlow>();
+
+/**
+ * Wait for work on a connection, resolving undefined if it is still running at
+ * the deadline. The caller must close the connection after abandoning work.
+ */
+export async function untilDeadline<T>(
+  client: ImapFlow,
+  pending: Promise<T>,
+  deadlineAt: number,
+): Promise<T | undefined> {
+  pending.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(
+          () => {
+            abandonedConnections.add(client);
+            resolve(undefined);
+          },
+          Math.max(0, deadlineAt - Date.now()),
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Run a server-side search, resolving undefined if it is still running at the
@@ -70,21 +99,7 @@ export async function searchUntil(
   deadlineAt: number,
   byFetch: FetchAnswers = 'none',
 ): Promise<number[] | undefined> {
-  const pending = matchingUids(client, search, byFetch);
-  pending.catch(() => {});
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const answer = await Promise.race([
-      pending,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), Math.max(0, deadlineAt - Date.now()));
-      }),
-    ]);
-    if (answer === undefined) abandonedSearches.add(client);
-    return answer;
-  } finally {
-    clearTimeout(timer);
-  }
+  return untilDeadline(client, matchingUids(client, search, byFetch), deadlineAt);
 }
 
 /** UIDs in a folder's first search range, and the limits on later ranges. */
@@ -259,7 +274,12 @@ export function answeredByFetch(search: SearchObject, byFetch: FetchAnswers): bo
  * the whole folder, while reading arrival dates takes a fraction of a second.
  */
 export async function matchingUids(client: ImapFlow, search: SearchObject, byFetch: FetchAnswers): Promise<number[]> {
-  if (!answeredByFetch(search, byFetch)) return (await client.search(search, { uid: true })) || [];
+  if (!answeredByFetch(search, byFetch)) {
+    const found = await client.search(search, { uid: true });
+    // On a closed connection ImapFlow answers without searching, which must not read as no matches.
+    if (found === undefined || client.mailbox === false) throw connectionGone(client);
+    return found || [];
+  }
   // Some servers refuse a message-number range in an empty folder. The caller refreshed the count.
   if (typeof search.uid !== 'string' && client.mailbox && client.mailbox.exists === 0) return [];
   const inSet = typeof search.uid === 'string' ? uidSetMatcher(search.uid) : () => true;
