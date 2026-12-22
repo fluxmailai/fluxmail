@@ -22,16 +22,19 @@ interface Folder {
 
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
 
-function covers(set: string, uid: number, last: number): boolean {
-  return set.split(',').some((part) => {
+/** The folder's messages that a UID set names, lowest first. */
+function named(uids: number[], set: string): number[] {
+  const last = uids.at(-1)!;
+  const bounds = set.split(',').map((part) => {
     const [from, to = from] = part.split(':').map((bound) => (bound === '*' ? last : Number(bound)));
-    return uid >= Math.min(from!, to!) && uid <= Math.max(from!, to!);
+    return { from: Math.min(from!, to!), to: Math.max(from!, to!) };
   });
+  const wanted = new Set(bounds.flatMap(({ from, to }) => range(from, to)));
+  return uids.filter((uid) => wanted.has(uid));
 }
 
 /** A mail server that is slow by its distance, by what it reads, or both. */
 function server({ uids, dayOf = () => 0, has = () => true, latencyMs = 0, msPerMessage = 0, datesMs = 0 }: Folder) {
-  const last = uids.at(-1)!;
   const dates: string[] = [];
   const searches: { uid: string; word: string; messages: number }[] = [];
   const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,7 +43,7 @@ function server({ uids, dayOf = () => 0, has = () => true, latencyMs = 0, msPerM
     mailbox: { exists: uids.length },
     async search(query: SearchObject) {
       const set = String(query.uid);
-      const covered = uids.filter((uid) => covers(set, uid, last));
+      const covered = named(uids, set);
       const word = String(query.text);
       searches.push({ uid: set, word, messages: covered.length });
       await after(latencyMs + covered.length * msPerMessage);
@@ -49,8 +52,7 @@ function server({ uids, dayOf = () => 0, has = () => true, latencyMs = 0, msPerM
     async *fetch(set: string) {
       dates.push(set);
       await after(latencyMs + datesMs);
-      for (const uid of uids)
-        if (covers(set, uid, last)) yield { uid, internalDate: new Date(START + dayOf(uid) * DAY) };
+      for (const uid of named(uids, set)) yield { uid, internalDate: new Date(START + dayOf(uid) * DAY) };
     },
   };
   return { client: client as unknown as ImapFlow, dates, searches };
