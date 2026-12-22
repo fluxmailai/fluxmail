@@ -44,6 +44,23 @@ export function narrowed(search: SearchObject, matched: number[] | undefined): S
   return ranges.length <= SEARCH_NARROW_RANGES ? { ...search, uid: ranges.join(',') } : search;
 }
 
+/**
+ * The newest of the messages with matching dates, given newest first, that one range of a search covers: no
+ * more than span of them, in few enough UID ranges to list, or those in the newest span UIDs when that is more,
+ * as in a folder where most mail has been deleted or moved. Either way the server searches at most span messages.
+ */
+function datedRange(uids: number[], span: number): number[] {
+  const top = uids[0]!;
+  const inSpan = uids.filter((uid) => uid > top - span);
+  let ranges = 1;
+  let listed = 1;
+  while (listed < Math.min(uids.length, span)) {
+    if (uids[listed] !== uids[listed - 1]! - 1 && ++ranges > SEARCH_NARROW_RANGES) break;
+    listed += 1;
+  }
+  return listed > inSpan.length ? uids.slice(0, listed) : inSpan;
+}
+
 /** UIDs as the parts of an IMAP UID set, with runs of consecutive UIDs as ranges such as `5:9`. */
 function uidRanges(uids: number[]): string[] {
   const sorted = [...new Set(uids)].sort((a, b) => a - b);
@@ -116,10 +133,14 @@ export const SEARCH_WINDOW_MIN_UIDS = 250;
 export const SEARCH_WINDOW_TEXT_MIN_UIDS = 50;
 export const SEARCH_WINDOW_MAX_UIDS = 32_000;
 /**
- * A range grows fourfold after an answer faster than a quarter of this, and
- * halves after one slower than this.
+ * How long one command should take at most. A range grows, up to fourfold, by
+ * as much as its slowest command leaves room for, and halves when its commands
+ * took longer than this together. A text query sends a command for each word,
+ * so on a server that is only far away, their total would keep every range at
+ * its first size.
  */
 const SEARCH_WINDOW_TARGET_MS = 2_000;
+const SEARCH_WINDOW_MAX_GROWTH = 4;
 /**
  * A page's first range gets at least this long, however much of the deadline
  * connecting used. The smallest range is only given up on after this long.
@@ -159,6 +180,11 @@ interface SearchWindows {
  * connection; the next page searches from the abandoned range in smaller
  * ranges. With openTop, topUid is the folder's highest UID as of when the
  * connection opened it, and the first range also covers mail delivered since.
+ *
+ * When arrival dates come first and are read from the messages, they are read
+ * in ranges of their own, which grow at their own pace. The other criteria are
+ * then searched only among the messages with matching dates, so a stretch of
+ * the folder outside the dates costs a few reads however long it is.
  */
 export async function searchWindows(
   client: ImapFlow,
@@ -173,61 +199,112 @@ export async function searchWindows(
   // to the usual smallest. A range goes below it only after a range that size never answered in a page's first
   // range time, or grows from one that did. Those ranges may shrink to the search's own smallest.
   const floorOf = (current: number) => (current < SEARCH_WINDOW_MIN_UIDS ? folder.minSpan : SEARCH_WINDOW_MIN_UIDS);
+  const resized = (current: number, slowest: number, total: number) => {
+    const growth = Math.min(SEARCH_WINDOW_MAX_GROWTH, Math.floor(SEARCH_WINDOW_TARGET_MS / slowest));
+    if (growth > 1) return Math.min(folder.maxSpan, current * growth);
+    if (total > SEARCH_WINDOW_TARGET_MS) return Math.max(floorOf(current), Math.floor(current / 2));
+    return current;
+  };
+  // How much of the next range the time left allows, or undefined when that is less than the smallest range.
+  const fitted = (next: number, msPerUid: number) => {
+    if (msPerUid <= 0) return next;
+    const fits = Math.floor(((time.deadlineAt - Date.now()) * SEARCH_WINDOW_TIME_SHARE) / msPerUid);
+    return fits < floorOf(next) ? undefined : Math.min(next, fits);
+  };
+  const dates = searches.length > 1 && answeredByFetch(searches[0]!, folder.byFetch) ? searches[0] : undefined;
+  const criteria = dates ? searches.slice(1) : searches;
   let span = firstSpan;
+  let dateSpan = firstSpan;
+  let dateMsPerUid = 0;
+  // The messages with matching dates that are left to search, newest first, down to the lowest UID whose date was read.
+  let dated: { uids: number[]; lower: number } | undefined;
   let upper = folder.topUid;
   let open = folder.openTop;
   let finished = 0;
   while (upper >= 1) {
     signal?.throwIfAborted();
-    const lower = Math.max(1, upper - span + 1);
     const started = Date.now();
     const raceUntil = finished ? time.deadlineAt : Math.max(time.deadlineAt, started + time.firstRangeMs);
-    let matches: number[] | undefined;
-    // The range matched no dates, so the server never searched its other criteria and its time says
-    // nothing about how long those take.
-    let criteriaSkipped = false;
-    for (const [index, search] of searches.entries()) {
-      const ranged = narrowed({ ...search, uid: `${lower}:${open ? '*' : upper}` }, matches);
-      const answer = await searchStep(async () =>
+    const ask = (search: SearchObject) =>
+      searchStep(async () =>
         time.raceDeadline
-          ? searchUntil(client, ranged, raceUntil, folder.byFetch)
-          : matchingUids(client, ranged, folder.byFetch),
+          ? searchUntil(client, search, raceUntil, folder.byFetch)
+          : matchingUids(client, search, folder.byFetch),
       );
-      if (answer === undefined) {
+    const abandoned = (asked: number): SearchWindows => {
+      const waited = Date.now() - started;
+      // The first range of a page had as long as any range gets. When even the usual smallest range never
+      // answered in that time, a search that can go smaller starts the next page at its own smallest.
+      const hadFullTime = !finished && time.firstRangeMs > 0 && waited >= time.firstRangeMs;
+      const next =
+        hadFullTime && asked <= SEARCH_WINDOW_MIN_UIDS
+          ? folder.minSpan
+          : Math.max(floorOf(asked), Math.floor(asked / 4));
+      return {
         // A range cut off as it started says nothing about the server's pace.
-        const slow = Date.now() - started >= SEARCH_WINDOW_TARGET_MS;
-        // The first range of a page had as long as any range gets. When even the usual smallest range never
-        // answered in that time, a search that can go smaller starts the next page at its own smallest.
-        const hadFullTime = !finished && time.firstRangeMs > 0 && Date.now() - started >= time.firstRangeMs;
-        const next =
-          hadFullTime && span <= SEARCH_WINDOW_MIN_UIDS
-            ? folder.minSpan
-            : Math.max(floorOf(span), Math.floor(span / 4));
-        return {
-          span: slow ? next : span,
-          ...(open ? {} : { upperUid: upper }),
-          abandoned: true,
-          stuck: hadFullTime && span <= folder.minSpan,
-        };
+        span: waited >= SEARCH_WINDOW_TARGET_MS ? Math.min(span, next) : span,
+        ...(open ? {} : { upperUid: upper }),
+        abandoned: true,
+        stuck: hadFullTime && asked <= folder.minSpan,
+      };
+    };
+    // A range ending in * always includes the folder's last message, even one below the range.
+    const from = (lower: number, uids: number[]) => (open ? uids.filter((uid) => uid >= lower) : uids);
+
+    let lower = Math.max(1, upper - span + 1);
+    let matches: number[] | undefined;
+    if (dates) {
+      if (!dated) {
+        const fits = finished ? fitted(dateSpan, dateMsPerUid) : dateSpan;
+        if (fits === undefined) return { span, upperUid: upper, timedOut: true };
+        dateSpan = fits;
+        const dateLower = Math.max(1, upper - dateSpan + 1);
+        const answer = await ask({ ...dates, uid: `${dateLower}:${open ? '*' : upper}` });
+        if (answer === undefined) return abandoned(dateSpan);
+        dated = { uids: from(dateLower, answer).sort((a, b) => b - a), lower: dateLower };
+        const took = Date.now() - started;
+        dateMsPerUid = took / dateSpan;
+        dateSpan = resized(dateSpan, took, took);
       }
-      // A range ending in * always includes the folder's last message, even one below the range.
-      const range = open ? answer.filter((uid) => uid >= lower) : answer;
+      if (!dated.uids.length) {
+        finished += 1;
+        upper = dated.lower - 1;
+        open = false;
+        dated = undefined;
+        if (upper >= 1 && Date.now() >= time.deadlineAt) return { span, upperUid: upper, timedOut: true };
+        continue;
+      }
+      matches = datedRange(dated.uids, span);
+      upper = matches[0]!;
+      lower = matches.at(-1)!;
+      dated.uids = dated.uids.slice(matches.length);
+    }
+    // A range the dates cut short may shrink the next one but not grow it. A few messages say little about how
+    // long a full range takes.
+    const covered = matches === undefined || Math.max(matches.length, upper - lower + 1) >= span / 2;
+    // A later word's search that can't list the matches so far covers all of these.
+    const { uid } = narrowed({ uid: `${lower}:${open ? '*' : upper}` }, matches);
+    const searchStarted = Date.now();
+    let slowest = 0;
+    for (const search of criteria) {
+      const asked = Date.now();
+      const answer = await ask(narrowed({ ...search, uid }, matches));
+      if (answer === undefined) return abandoned(span);
+      slowest = Math.max(slowest, Date.now() - asked);
+      const range = from(lower, answer);
       const inRange = new Set(range);
       matches = matches === undefined ? range : matches.filter((uid) => inRange.has(uid));
-      if (!matches.length) {
-        criteriaSkipped = searches.slice(index + 1).some((later) => !answeredByFetch(later, folder.byFetch));
-        break;
-      }
+      if (!matches.length) break;
     }
     finished += 1;
     // The search's own time, before the reader's, sets the pace.
-    const elapsed = Date.now() - started;
+    const elapsed = Date.now() - searchStarted;
     const msPerUid = elapsed / span;
-    if (criteriaSkipped) {
-      // Keep the span, so the first range that matches the dates doesn't search more than the server has
-      // been seen to answer in time.
-    } else if (elapsed < SEARCH_WINDOW_TARGET_MS / 4) span = Math.min(folder.maxSpan, span * 4);
-    else if (elapsed > SEARCH_WINDOW_TARGET_MS) span = Math.max(floorOf(span), Math.floor(span / 2));
+    span = resized(span, covered ? slowest : Infinity, elapsed);
+    if (dated && !dated.uids.length) {
+      lower = dated.lower;
+      dated = undefined;
+    }
     upper = lower - 1;
     open = false;
     const done = matches?.length
@@ -239,13 +316,9 @@ export async function searchWindows(
       : false;
     if (done) return { span };
     if (upper < 1) break;
-    const now = Date.now();
-    if (now >= time.deadlineAt) return { span, upperUid: upper, timedOut: true };
-    if (msPerUid > 0) {
-      const fits = Math.floor(((time.deadlineAt - now) * SEARCH_WINDOW_TIME_SHARE) / msPerUid);
-      if (fits < floorOf(span)) return { span, upperUid: upper, timedOut: true };
-      span = Math.min(span, fits);
-    }
+    const fits = Date.now() >= time.deadlineAt ? undefined : fitted(span, msPerUid);
+    if (fits === undefined) return { span, upperUid: upper, timedOut: true };
+    span = fits;
   }
   return { span };
 }
