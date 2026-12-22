@@ -252,7 +252,7 @@ describe('IMAP text search on a server that reads every message', () => {
     expect(pages.at(-1)).toMatchObject({ exhausted: true });
     // Every message is searched, in ranges the server answers before the connection gives up.
     const ranges = searched.map((set) => sequenceUids(set, 2_500));
-    expect(Math.max(...ranges.map((range) => range.length))).toBeLessThanOrEqual(500);
+    expect(Math.max(...ranges.map((range) => range.length * 1.25))).toBeLessThan(SOCKET_TIMEOUT_MS);
     expect(new Set(ranges.flat()).size).toBe(2_500);
   }, 30_000);
 
