@@ -133,13 +133,15 @@ export const SEARCH_WINDOW_MIN_UIDS = 250;
 export const SEARCH_WINDOW_TEXT_MIN_UIDS = 50;
 export const SEARCH_WINDOW_MAX_UIDS = 32_000;
 /**
- * How long one command should take at most. A range grows, up to fourfold, by
- * as much as its slowest command leaves room for, and halves when its commands
- * took longer than this together. A text query sends a command for each word,
- * so on a server that is only far away, their total would keep every range at
- * its first size.
+ * How long one command should take at most, and all of a range's commands
+ * together. A text query sends a command for each word, so on a server that is
+ * only far away, holding their total to the time for one would keep every range
+ * at its first size. A range grows, up to fourfold, by as much as both leave
+ * room for, and halves when it took longer than either. The total is half of
+ * what a page's first range gets, since the next page may start at this size.
  */
 const SEARCH_WINDOW_TARGET_MS = 2_000;
+const SEARCH_WINDOW_TOTAL_MS = 5_000;
 const SEARCH_WINDOW_MAX_GROWTH = 4;
 /**
  * A page's first range gets at least this long, however much of the deadline
@@ -199,11 +201,14 @@ export async function searchWindows(
   // to the usual smallest. A range goes below it only after a range that size never answered in a page's first
   // range time, or grows from one that did. Those ranges may shrink to the search's own smallest.
   const floorOf = (current: number) => (current < SEARCH_WINDOW_MIN_UIDS ? folder.minSpan : SEARCH_WINDOW_MIN_UIDS);
-  const resized = (current: number, slowest: number, total: number) => {
-    const growth = Math.min(SEARCH_WINDOW_MAX_GROWTH, Math.floor(SEARCH_WINDOW_TARGET_MS / slowest));
-    if (growth > 1) return Math.min(folder.maxSpan, current * growth);
-    if (total > SEARCH_WINDOW_TARGET_MS) return Math.max(floorOf(current), Math.floor(current / 2));
-    return current;
+  // Took is how long the range's commands took, and expected how long they take when none can be skipped or
+  // cut short because an earlier one matched little.
+  const resized = (current: number, range: { slowest: number; took: number; expected: number; full: boolean }) => {
+    if (range.slowest > SEARCH_WINDOW_TARGET_MS || range.took > SEARCH_WINDOW_TOTAL_MS)
+      return Math.max(floorOf(current), Math.floor(current / 2));
+    if (!range.full) return current;
+    const room = Math.min(SEARCH_WINDOW_TARGET_MS / range.slowest, SEARCH_WINDOW_TOTAL_MS / range.expected);
+    return Math.min(folder.maxSpan, current * Math.max(1, Math.min(SEARCH_WINDOW_MAX_GROWTH, Math.floor(room))));
   };
   // How much of the next range the time left allows, or undefined when that is less than the smallest range.
   const fitted = (next: number, msPerUid: number) => {
@@ -214,6 +219,7 @@ export async function searchWindows(
   const dates = searches.length > 1 && answeredByFetch(searches[0]!, folder.byFetch) ? searches[0] : undefined;
   const criteria = dates ? searches.slice(1) : searches;
   let span = firstSpan;
+  let msPerUid = 0;
   let dateSpan = firstSpan;
   let dateMsPerUid = 0;
   // The messages with matching dates that are left to search, newest first, down to the lowest UID whose date was read.
@@ -231,8 +237,10 @@ export async function searchWindows(
           ? searchUntil(client, search, raceUntil, folder.byFetch)
           : matchingUids(client, search, folder.byFetch),
       );
-    const abandoned = (asked: number): SearchWindows => {
-      const waited = Date.now() - started;
+    const abandoned = (asked: number, askedAt: number): SearchWindows => {
+      // After the first range, reading the dates may have used most of the time, which says nothing about how
+      // long the search takes.
+      const waited = Date.now() - (finished ? askedAt : started);
       // The first range of a page had as long as any range gets. When even the usual smallest range never
       // answered in that time, a search that can go smaller starts the next page at its own smallest.
       const hadFullTime = !finished && time.firstRangeMs > 0 && waited >= time.firstRangeMs;
@@ -260,11 +268,11 @@ export async function searchWindows(
         dateSpan = fits;
         const dateLower = Math.max(1, upper - dateSpan + 1);
         const answer = await ask({ ...dates, uid: `${dateLower}:${open ? '*' : upper}` });
-        if (answer === undefined) return abandoned(dateSpan);
+        if (answer === undefined) return abandoned(dateSpan, started);
         dated = { uids: from(dateLower, answer).sort((a, b) => b - a), lower: dateLower };
         const took = Date.now() - started;
         dateMsPerUid = took / dateSpan;
-        dateSpan = resized(dateSpan, took, took);
+        dateSpan = resized(dateSpan, { slowest: took, took, expected: took, full: true });
       }
       if (!dated.uids.length) {
         finished += 1;
@@ -274,22 +282,27 @@ export async function searchWindows(
         if (upper >= 1 && Date.now() >= time.deadlineAt) return { span, upperUid: upper, timedOut: true };
         continue;
       }
+      const fits = fitted(span, msPerUid);
+      if (fits === undefined) return { span, upperUid: upper, timedOut: true };
+      span = fits;
       matches = datedRange(dated.uids, span);
       upper = matches[0]!;
       lower = matches.at(-1)!;
       dated.uids = dated.uids.slice(matches.length);
     }
-    // A range the dates cut short may shrink the next one but not grow it. A few messages say little about how
-    // long a full range takes.
-    const covered = matches === undefined || Math.max(matches.length, upper - lower + 1) >= span / 2;
     // A later word's search that can't list the matches so far covers all of these.
     const { uid } = narrowed({ uid: `${lower}:${open ? '*' : upper}` }, matches);
+    const listed = matches !== undefined && uidRanges(matches).length <= SEARCH_NARROW_RANGES;
+    const covered = matches === undefined ? span : listed ? matches.length : upper - lower + 1;
+    // A range the dates cut short may shrink the next one but not grow it. A few messages say little about how
+    // long a full range takes.
+    const full = covered >= span / 2;
     const searchStarted = Date.now();
     let slowest = 0;
     for (const search of criteria) {
       const asked = Date.now();
       const answer = await ask(narrowed({ ...search, uid }, matches));
-      if (answer === undefined) return abandoned(span);
+      if (answer === undefined) return abandoned(span, searchStarted);
       slowest = Math.max(slowest, Date.now() - asked);
       const range = from(lower, answer);
       const inRange = new Set(range);
@@ -297,10 +310,12 @@ export async function searchWindows(
       if (!matches.length) break;
     }
     finished += 1;
-    // The search's own time, before the reader's, sets the pace.
-    const elapsed = Date.now() - searchStarted;
-    const msPerUid = elapsed / span;
-    span = resized(span, covered ? slowest : Infinity, elapsed);
+    // The search's own time, before the reader's, sets the pace. A word that matched little leaves little to
+    // search for the next one, but it may match everything in the next range.
+    const took = Date.now() - searchStarted;
+    const expected = Math.max(took, slowest * criteria.length);
+    msPerUid = full ? expected / covered : Math.max(msPerUid, expected / span);
+    span = resized(span, { slowest, took, expected, full });
     if (dated && !dated.uids.length) {
       lower = dated.lower;
       dated = undefined;

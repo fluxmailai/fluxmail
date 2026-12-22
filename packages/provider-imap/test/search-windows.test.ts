@@ -213,6 +213,51 @@ describe('searchWindows on a mail server that reads every message to search it',
   });
 });
 
+describe('searchWindows sizes a range by what its searches could cost', () => {
+  const uids = range(1, 20_000);
+  const words = (count: number) => Array.from({ length: count }, (_, index) => `word${index}`);
+
+  it('does not grow after searching a few scattered messages from the dates', async () => {
+    // Every tenth message is from the dates, so 50 listed messages stand for 500 UIDs.
+    const { result, searches } = await searchFolder(
+      { uids, msPerMessage: 3, dayOf: (uid) => (uid % 10 === 0 ? 1 : 0), has: () => false },
+      { words: ['invoice'], after: 1 },
+    );
+
+    expect(result).toEqual({ span: expect.any(Number) });
+    expect(Math.max(...searches.map(({ messages }) => messages))).toBeLessThanOrEqual(500);
+  });
+
+  it('leaves the next page a range that all of its words can finish', async () => {
+    // Each word takes 0.9 seconds for 500 messages, and every message has every word.
+    const page = await searchFolder({ uids, msPerMessage: 1.8 }, { words: words(10) });
+
+    expect(page.result).toMatchObject({ timedOut: true });
+    expect(page.result.span * 1.8 * 10).toBeLessThan(SEARCH_FIRST_WINDOW_MS);
+    expect(page.found.length).toBeGreaterThanOrEqual(500);
+  });
+
+  it('does not start a search that reading the dates left no time for', async () => {
+    const { result } = await searchFolder(
+      { uids, msPerMessage: 3, datesMs: 1_600, dayOf: (uid) => (uid % 4_000 < 1_000 ? 1 : 0), has: () => false },
+      { words: ['invoice'], after: 1 },
+    );
+
+    expect(result).toEqual({ span: 500, upperUid: expect.any(Number), timedOut: true });
+  });
+
+  it('counts the words it skipped when the first one matched nothing', async () => {
+    // Mail above 19,500 has no first word. Below it, both words match everything.
+    const { result, searches } = await searchFolder(
+      { uids, msPerMessage: 1.8, has: (uid, word) => word === 'word1' || uid <= 19_500 },
+      { words: words(2), budgetMs: 3_900 },
+    );
+
+    expect(result.abandoned).toBeUndefined();
+    expect(searches.map(({ word }) => word)).toEqual(['word0', 'word0', 'word1']);
+  });
+});
+
 describe('searchWindows when arrival dates never come', () => {
   const stalled = { uids: range(1, 20_000), datesMs: 60_000 };
 
