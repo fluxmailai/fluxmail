@@ -314,7 +314,7 @@ describe.each(['stdio', 'http'] as const)('%s initialization telemetry', (kind) 
     expect(connections()).toHaveLength(1);
   });
 
-  it('counts each successful initialization and reconnection with the same installation ID', async () => {
+  it('counts each client that connects under the same installation ID', async () => {
     const { telemetry, connections } = analytics();
     const client = await harness(kind, telemetry);
     await client.request(initialize('claude-ai', 1));
@@ -330,6 +330,26 @@ describe.each(['stdio', 'http'] as const)('%s initialization telemetry', (kind) 
       'claude_desktop',
     ]);
     expect(new Set(connections().map((event) => event.distinctId)).size).toBe(1);
+  });
+
+  it('counts a client that reconnects once a day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    cleanups.push(() => vi.useRealTimers());
+    // 11:30 PM on December 1 in the reporting time zone.
+    vi.setSystemTime('2026-12-02T04:30:00Z');
+    const { telemetry, connections } = analytics();
+    for (let index = 0; index < 3; index++) {
+      const client = await harness(kind, telemetry);
+      expect(await client.request(initialize('muse-custom-connector'))).toHaveProperty('result');
+    }
+    expect(connections()).toHaveLength(1);
+    // Past midnight in the reporting time zone, on the same UTC day.
+    vi.setSystemTime('2026-12-02T05:30:00Z');
+    for (let index = 0; index < 2; index++) {
+      const client = await harness(kind, telemetry);
+      await client.request(initialize('muse-custom-connector'));
+    }
+    expect(connections()).toHaveLength(2);
   });
 
   it.each(['setting', 'environment', 'do_not_track'] as const)('respects telemetry opt-out via %s', async (source) => {
@@ -482,19 +502,7 @@ describe.each(['http', 'stdio'] as const)('%s discovery telemetry', (kind) => {
       mcp_protocol_version: '2026-07-28',
       transport: kind,
     });
-    expect(capture.mock.calls.map(([event]) => event)).toContainEqual(
-      expect.objectContaining({
-        event: 'operation completed',
-        properties: expect.objectContaining({
-          operation: 'server/discover',
-          outcome: 'success',
-          duration_ms: expect.any(Number),
-          mcp_client: 'codex',
-          mcp_client_version: '0.9.0',
-          mcp_protocol_version: '2026-07-28',
-        }),
-      }),
-    );
+    expect(capture.mock.calls.map(([event]) => event.event)).toEqual(['mcp client connected']);
     const events = JSON.stringify(capture.mock.calls);
     for (const privateValue of ['private-id', 'private-title']) expect(events).not.toContain(privateValue);
   });

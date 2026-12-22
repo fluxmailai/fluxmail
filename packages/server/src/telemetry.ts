@@ -38,6 +38,10 @@ const POSTHOG_SHUTDOWN_TIMEOUT_MS = 1_000;
 export type TelemetryProperties = Record<string, boolean | number | string | undefined>;
 
 export const OPERATION_TELEMETRY_EVENT = 'operation completed';
+export const CONNECTION_TELEMETRY_EVENT = 'mcp client connected';
+// PostHog reports group days in this time zone.
+const reportingDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
+const MAX_DAILY_CONNECTIONS = 1_000;
 
 export type ProductSurface = 'cli' | 'mcp' | 'rest';
 export type OperationOutcome = 'success' | 'error';
@@ -455,6 +459,28 @@ export function createTelemetry(options: {
   const idleWaiters = new Set<() => void>();
   let closed = false;
   let lastPrune: number | undefined;
+  const connectionsToday = new Set<string>();
+  let connectionDay = '';
+
+  // Some HTTP clients reconnect for every request, so a server reports each client once a day.
+  function firstConnectionToday(properties: TelemetryProperties): boolean {
+    const day = reportingDay.format(new Date());
+    // A client chooses the name and version it reports, so cap the list.
+    if (day !== connectionDay || connectionsToday.size >= MAX_DAILY_CONNECTIONS) {
+      connectionDay = day;
+      connectionsToday.clear();
+    }
+    const key = JSON.stringify([
+      properties.transport,
+      properties.mcp_client,
+      properties.mcp_client_name,
+      properties.mcp_client_version,
+      properties.mcp_protocol_version,
+    ]);
+    if (connectionsToday.has(key)) return false;
+    connectionsToday.add(key);
+    return true;
+  }
 
   // Held-back failure counts expire even when the failure never comes back, including in a server that
   // runs for weeks. With telemetry off they will not be sent, so they are deleted.
@@ -540,6 +566,7 @@ export function createTelemetry(options: {
       const telemetry = initialize();
       if (!telemetry) return;
       try {
+        if (event === CONNECTION_TELEMETRY_EVENT && !firstConnectionToday(properties)) return;
         const commonProperties = {
           deployment_type: 'self_hosted',
           $process_person_profile: false,
