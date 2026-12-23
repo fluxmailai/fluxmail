@@ -97,12 +97,13 @@ function headersWithoutBcc(raw: Buffer): { headers: Buffer; bodyStart: number } 
 /**
  * The message without Bcc headers, for SMTP delivery. The body is read in 64 KiB slices of the
  * original Buffer. Given the whole message as one chunk, Nodemailer copies all of it when a line
- * needs dot-stuffing.
+ * needs dot-stuffing. `onRead` runs when Nodemailer starts to read the message, before it has any of it.
  */
-export function deliveryStream(raw: Buffer): Readable {
+export function deliveryStream(raw: Buffer, onRead?: () => void): Readable {
   const stripped = headersWithoutBcc(raw);
   return Readable.from(
     (function* () {
+      onRead?.();
       if (stripped.headers.length) yield stripped.headers;
       for (let offset = stripped.bodyStart; offset < raw.length; offset += SLICE_SIZE) {
         yield raw.subarray(offset, offset + SLICE_SIZE);

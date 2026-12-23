@@ -4,6 +4,13 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP / CLI / REST] End a send or forward as `failed` when it stops before the message goes out, such as when its draft or the original message can't be read, or when an IMAP account's SMTP server can't be reached. It ended as `uncertain` before and asked you to check Sent. A send that may have gone out is still `uncertain` ([#464](https://github.com/fluxmailai/fluxmail/pull/464))
+- [MCP / CLI / REST] Keep a scheduled message queued and try it again when an IMAP account's SMTP connection fails before the message goes out, or when Gmail or Outlook can't be found or refuses the connection. The message was marked `uncertain` and never sent ([#464](https://github.com/fluxmailai/fluxmail/pull/464))
+- [MCP / CLI / REST] Say that the message was not sent when a send fails because the account must be connected again, the provider is rate limiting requests or the provider can't complete the request ([#464](https://github.com/fluxmailai/fluxmail/pull/464))
+- [MCP / CLI / REST] End a request to schedule a message as `failed` when its draft can't be saved or read. It ended as `uncertain`, though nothing was scheduled ([#464](https://github.com/fluxmailai/fluxmail/pull/464))
+
 ## [0.37.1] - 2026-12-23
 
 ### Fixed

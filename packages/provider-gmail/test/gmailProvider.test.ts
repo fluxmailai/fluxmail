@@ -1,4 +1,4 @@
-import { FolderNameError } from '@fluxmail/core';
+import { FolderNameError, wasUnsent } from '@fluxmail/core';
 import { OAuth2Client } from 'googleapis-common';
 import { describe, expect, it, vi } from 'vitest';
 import { READ_ATTEMPT_TIMEOUT_MS } from '../src/errors.js';
@@ -1249,6 +1249,41 @@ describe('GmailProvider send', () => {
       provider.send({ to: [{ email: 'bob@example.com' }], subject: 'Hi', body: { text: 'hello' } }),
     ).rejects.toMatchObject({ code: 'provider_unavailable' });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a lost connection', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }), false],
+    ['a server error', Object.assign(new Error('backend error'), { code: 500 }), false],
+    ['a failed DNS lookup', Object.assign(new Error('getaddrinfo'), { code: 'ENOTFOUND' }), true],
+    [
+      'a failed token refresh',
+      Object.assign(new Error('unavailable'), {
+        config: { url: 'https://oauth2.googleapis.com/token' },
+        response: { status: 503 },
+      }),
+      true,
+    ],
+  ])('says whether a send that ended with %s was never sent', async (_name, failure, unsent) => {
+    const send = vi.fn().mockRejectedValue(failure);
+    const error = await providerWithSend(send)
+      .send({ to: [{ email: 'bob@example.com' }], subject: 'Hi', body: { text: 'hello' } })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'provider_unavailable' });
+    expect(wasUnsent(error)).toBe(unsent);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a reply whose original could not be read as unsent', async () => {
+    const send = vi.fn();
+    const provider = providerWithSend(send);
+    const get = vi.fn().mockRejectedValue(Object.assign(new Error('forbidden'), { code: 403 }));
+    (provider as unknown as { gmail: { users: { messages: { get: typeof get } } } }).gmail.users.messages.get = get;
+    const error = await provider
+      .send({ to: [{ email: 'bob@example.com' }], replyToMessageId: 'm1', body: { text: 'hello' } })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'provider_unavailable' });
+    expect(wasUnsent(error)).toBe(true);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('retries a send rejected with 429 before processing', async () => {

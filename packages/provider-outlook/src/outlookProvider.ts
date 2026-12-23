@@ -1,4 +1,6 @@
 import {
+  beforeSending,
+  sendingRequest,
   EmailError,
   findByFolderName,
   FolderDeleteRefusedError,
@@ -1491,14 +1493,18 @@ export class OutlookProvider implements EmailProvider {
     ) {
       throw new EmailError('invalid_request', 'Cannot send a message with no recipients');
     }
-    const draft = 'draftId' in input ? await this.getDraft(input.draftId) : await this.createDraft(input);
+    const draft = await beforeSending(() =>
+      'draftId' in input ? this.getDraft(input.draftId) : this.createDraft(input),
+    );
     if (!draft.to.length && !draft.cc?.length && !draft.bcc?.length) {
       throw new EmailError('invalid_request', 'Cannot send a message with no recipients');
     }
-    await this.request(
-      `/me/messages/${encodeURIComponent(draft.draftId ?? draft.id)}/send`,
-      { method: 'POST' },
-      { nonIdempotent: true },
+    await sendingRequest(() =>
+      this.request(
+        `/me/messages/${encodeURIComponent(draft.draftId ?? draft.id)}/send`,
+        { method: 'POST' },
+        { nonIdempotent: true },
+      ),
     );
     return { id: draft.id, threadId: draft.threadId };
   }

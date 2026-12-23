@@ -2,10 +2,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { ImapFlow } from 'imapflow';
 import PostalMime from 'postal-mime';
 import {
+  beforeSending,
   EmailError,
   isEmailError,
   replySubject,
   bufferStream,
+  markUnsent,
   messageWithAttachment,
   readAttachmentStream,
   statedLengthStream,
@@ -245,15 +247,21 @@ export abstract class ImapDelivery extends ImapThreads {
 
   private async deliver(raw: Buffer, envelopeRecipients: string[], envelopeFrom: string): Promise<string> {
     if (!envelopeRecipients.length) throw new EmailError('invalid_request', 'Cannot send a message with no recipients');
+    let read = false;
     try {
       this.smtp ??= this.buildSmtp();
       const info = await this.smtp.sendMail({
         envelope: { from: envelopeFrom, to: envelopeRecipients },
-        raw: deliveryStream(raw),
+        raw: deliveryStream(raw, () => {
+          read = true;
+        }),
       });
       return info.messageId || `smtp_${randomBytes(9).toString('base64url')}`;
     } catch (error) {
-      throw mapImapError(error, 'smtp', this.options.credentials.smtp.security === 'tls');
+      const failure = mapImapError(error, 'smtp', this.options.credentials.smtp.security === 'tls');
+      // Nodemailer reads the message only after it has connected and signed in. Its error codes can't tell a
+      // connection that never opened from one lost after the message went out.
+      throw read ? failure : markUnsent(failure);
     }
   }
 
@@ -316,11 +324,13 @@ export abstract class ImapDelivery extends ImapThreads {
     return sent;
   }
 
-  async send(input: DraftInput | { draftId: string }): Promise<SendResult> {
-    let raw: Buffer;
-    let draftLocation: ImapMessageLocation | undefined;
-    let envelopeRecipients: string[];
-    let envelopeFrom: string;
+  /** The message to deliver and its envelope, read from a saved draft or composed. Nothing is sent yet. */
+  private async outgoing(input: DraftInput | { draftId: string }): Promise<{
+    raw: Buffer;
+    envelopeRecipients: string[];
+    envelopeFrom: string;
+    draftLocation?: ImapMessageLocation;
+  }> {
     if ('draftId' in input) {
       const stored = await this.options.store.findByDraftId(input.draftId);
       if (!stored) throw new EmailError('not_found', `No draft with id "${input.draftId}"`);
@@ -328,21 +338,28 @@ export abstract class ImapDelivery extends ImapThreads {
         this.fetchCurrent(client, stored, uidValidity, (uid) => client.fetchOne(uid, { source: true }, { uid: true })),
       );
       if (!current?.fetched.source) throw new EmailError('not_found', `No draft with id "${input.draftId}"`);
-      draftLocation = current.location;
-      raw = current.fetched.source;
+      const raw = current.fetched.source;
       const parsed = await PostalMime.parse(raw, POSTAL_OPTIONS);
-      envelopeRecipients = [
-        ...postalAddresses(parsed.to),
-        ...postalAddresses(parsed.cc),
-        ...postalAddresses(parsed.bcc),
-      ].map((value) => value.email);
-      envelopeFrom = postalAddresses(parsed.from)[0]?.email ?? this.options.email;
-    } else {
-      raw = await this.compose(input);
-      envelopeRecipients = recipients(input);
-      envelopeFrom = input.from ?? this.options.email;
+      return {
+        raw,
+        envelopeRecipients: [
+          ...postalAddresses(parsed.to),
+          ...postalAddresses(parsed.cc),
+          ...postalAddresses(parsed.bcc),
+        ].map((value) => value.email),
+        envelopeFrom: postalAddresses(parsed.from)[0]?.email ?? this.options.email,
+        draftLocation: current.location,
+      };
     }
+    return {
+      raw: await this.compose(input),
+      envelopeRecipients: recipients(input),
+      envelopeFrom: input.from ?? this.options.email,
+    };
+  }
 
+  async send(input: DraftInput | { draftId: string }): Promise<SendResult> {
+    const { raw, envelopeRecipients, envelopeFrom, draftLocation } = await beforeSending(() => this.outgoing(input));
     const deliveryId = await this.deliver(raw, envelopeRecipients, envelopeFrom);
     const warnings: string[] = [];
     let sent: ImapMessageLocation | undefined;
@@ -352,7 +369,7 @@ export abstract class ImapDelivery extends ImapThreads {
         if (!sent) {
           warnings.push('Message delivered, but no Sent folder is configured, so Fluxmail could not save a copy.');
           await this.withMailbox(draftLocation.mailboxPath, async (client) => {
-            await client.messageDelete(draftLocation!.uid, { uid: true });
+            await client.messageDelete(draftLocation.uid, { uid: true });
           });
           await this.options.store.remove(draftLocation.id);
         }
@@ -373,7 +390,7 @@ export abstract class ImapDelivery extends ImapThreads {
       if (draftLocation) {
         try {
           await this.withMailbox(draftLocation.mailboxPath, async (client) => {
-            await client.messageDelete(draftLocation!.uid, { uid: true });
+            await client.messageDelete(draftLocation.uid, { uid: true });
           });
           await this.options.store.remove(draftLocation.id);
         } catch (error) {
