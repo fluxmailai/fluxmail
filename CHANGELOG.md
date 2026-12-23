@@ -4,13 +4,21 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-23
+
 ### Fixed
 
-- [IMAP] Keep a text search going on a mail server that reads every message to search it, when searching 250 messages takes longer than a page allows. Before, the search stopped with a `search_timeout` error that asked for a narrower search, and asking for the same page again failed the same way ([#458](https://github.com/fluxmailai/fluxmail/pull/458))
-- [IMAP] Return the messages a list or search page has already read when a slow mail server hasn't sent all of their previews in time, or drops the connection while sending them. Each missing preview has a `snippet_unavailable` warning. With `includeSearchContext`, a message whose text runs late moves to the next page, or comes back without its context when it's the first on its page. Before, the whole page failed, usually with a `search_timeout` error ([#459](https://github.com/fluxmailai/fluxmail/pull/459))
-- [IMAP] Report an error when the connection closes between two steps of a search. Before, the search could say it had finished and leave out older matches ([#459](https://github.com/fluxmailai/fluxmail/pull/459))
-- [IMAP] Search a large folder in fewer steps when a text search has several words, or combines words or other filters with dates. On a mail server that takes a few hundred milliseconds to answer each command, these searches went through the folder 500 messages at a time and often stopped at the time limit with only part of the results ([#461](https://github.com/fluxmailai/fluxmail/pull/461))
-- [CLI] Without `--timeout`, wait for a send or forward on a local instance to finish and print its result. Before, the command reported `request_timeout` once the request deadline passed, then kept running until the message went out or failed ([#453](https://github.com/fluxmailai/fluxmail/pull/453))
+- [MCP / CLI / REST] Fail with `provider_unavailable` when an IMAP server refuses to search or list a folder. Fluxmail returned an empty page with `exhausted: true`, as if nothing matched. A search over several folders keeps the matches from the others, with `exhausted: false` and a `folder_unavailable` warning that names the refused folder, and fails if the others have no matches ([#462](https://github.com/fluxmailai/fluxmail/pull/462))
+- [MCP / CLI / REST] Keep a message's ID when an IMAP server refuses the search for where the message moved, and fail with `provider_unavailable`. Fluxmail returned `not_found` and forgot the ID. A thread returns the messages it can read with `incomplete: true` ([#462](https://github.com/fluxmailai/fluxmail/pull/462))
+- [MCP / CLI / REST] Change the other messages in a batch when an IMAP server refuses the search for one that moved. Every message in the batch is then listed in `uncertainIds`, including the ones that changed. Deleting messages still reports each one separately ([#462](https://github.com/fluxmailai/fluxmail/pull/462))
+- [MCP / CLI / REST] End a send or forward as `uncertain` when an IMAP server refuses the search for its draft or the original message, though nothing was sent. It failed with `not_found` before. A scheduled send stays queued and tries again ([#462](https://github.com/fluxmailai/fluxmail/pull/462))
+- [MCP / CLI / REST] Keep a text search going on an IMAP server that reads every message to search it, when searching 250 messages takes longer than a page allows. The search stopped with a `search_timeout` error that asked for a narrower search, and asking for the same page again failed the same way ([#458](https://github.com/fluxmailai/fluxmail/pull/458))
+- [MCP / CLI / REST] Return the messages a list or search page has already read when a slow IMAP server hasn't sent all of their previews in time, or drops the connection while sending them. Each missing preview has a `snippet_unavailable` warning. With `includeSearchContext`, a message whose text runs late moves to the next page, or comes back without its context when it's the first on its page. The whole page failed before, usually with `search_timeout` ([#459](https://github.com/fluxmailai/fluxmail/pull/459))
+- [MCP / CLI / REST] Report an error when the IMAP connection closes between two steps of a search. The search could say it had finished and leave out older matches ([#459](https://github.com/fluxmailai/fluxmail/pull/459))
+- [MCP / CLI / REST] Search a large IMAP folder in fewer steps when a text search has several words, or combines words or other filters with dates. On a mail server that takes a few hundred milliseconds to answer each command, these searches went through the folder 500 messages at a time and often stopped at the time limit with only part of the results ([#461](https://github.com/fluxmailai/fluxmail/pull/461))
+- [CLI] Wait for a send or forward on a local instance to finish and print its result, unless `--timeout` is set. The command reported `request_timeout` once the request deadline passed, then kept running until the message went out or failed ([#453](https://github.com/fluxmailai/fluxmail/pull/453))
+- [MCP / CLI / REST] Never send a held-back count of repeated failures in anonymous telemetry once it's more than 30 days old, and delete old counts from `telemetry.repeats.json`. Turning telemetry off now deletes the file ([#452](https://github.com/fluxmailai/fluxmail/pull/452))
+- [MCP] Send one anonymous telemetry event a day from a running server for each MCP client's name, version, transport and protocol version. Clients that reconnect for every request sent an event each time. A successful `server/discover` request no longer sends a second event ([#457](https://github.com/fluxmailai/fluxmail/pull/457))
 
 ## [0.37.0] - 2026-12-17
 
@@ -779,7 +787,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.1...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -828,3 +836,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.35.2]: https://github.com/fluxmailai/fluxmail/compare/v0.35.1...v0.35.2
 [0.36.0]: https://github.com/fluxmailai/fluxmail/compare/v0.35.2...v0.36.0
 [0.37.0]: https://github.com/fluxmailai/fluxmail/compare/v0.36.0...v0.37.0
+[0.37.1]: https://github.com/fluxmailai/fluxmail/compare/v0.37.0...v0.37.1
