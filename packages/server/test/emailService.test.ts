@@ -2521,6 +2521,68 @@ describe('EmailService scheduling', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  describe('deliveries that fail', () => {
+    const lost = () => new EmailError('provider_unavailable', 'socket closed');
+    const text = { to: [{ email: 'you@example.com' }], subject: 'Hi', body: { text: 'Hi' } };
+    const soon = () => new Date(Date.now() + 60_000).toISOString();
+    function scopedWith(overrides: Parameters<typeof schedulingService>[0]) {
+      const { service, db } = schedulingService(overrides);
+      const scoped = service.withPrincipal({
+        kind: 'api_key',
+        issuerId: null,
+        principalId: 'key_1',
+        keyId: 'key_1',
+        memberId: 'member_1',
+        role: 'member',
+        permissions: FULL_PERMISSION_POLICY,
+        accountIds: null,
+      });
+      return { scoped, db };
+    }
+
+    it.each([
+      ['a draft', (s: EmailService) => s.deliver('acct_1', { draftId: 'draft_1' }, 'key')],
+      ['a reply', (s: EmailService) => s.deliver('acct_1', { ...text, replyToMessageId: 'm1' }, 'key')],
+      ['a forward', (s: EmailService) => s.deliverForward('acct_1', { messageId: 'm1', to: text.to }, 'key')],
+    ])('fails %s that could not be read before sending', async (_name, deliver) => {
+      const send = vi.fn();
+      const { scoped } = scopedWith({
+        getDraft: vi.fn().mockRejectedValue(lost()),
+        getMessage: vi.fn().mockRejectedValue(lost()),
+        send,
+      });
+      await expect(deliver(scoped)).resolves.toMatchObject({
+        status: 'failed',
+        error: {
+          code: 'provider_unavailable',
+          message: 'The mail provider could not complete the request. The message was not sent.',
+        },
+      });
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    // A custom provider that says nothing about what it sent must not look like one that sent nothing.
+    it('leaves a send uncertain when the provider fails without saying it was unsent', async () => {
+      const { scoped } = scopedWith({
+        getDraft: vi.fn().mockResolvedValue(draftMessage),
+        send: vi.fn().mockRejectedValue(lost()),
+      });
+      await expect(scoped.deliver('acct_1', { draftId: 'draft_1' }, 'draft')).resolves.toMatchObject({
+        status: 'uncertain',
+      });
+      await expect(scoped.deliver('acct_1', text, 'new')).resolves.toMatchObject({ status: 'uncertain' });
+    });
+
+    it('fails a schedule whose draft could not be saved', async () => {
+      const { scoped, db } = scopedWith({ createDraft: vi.fn().mockRejectedValue(lost()) });
+      await expect(scoped.scheduleDelivery('acct_1', text, soon(), 'later')).resolves.toMatchObject({
+        status: 'failed',
+        error: { code: 'provider_unavailable' },
+      });
+      expect(listScheduledSends(db)).toEqual([]);
+    });
+  });
+
   it('links an immediately due schedule before waking the scheduler', async () => {
     const getDraft = vi.fn().mockResolvedValue(draftMessage);
     const { service, db } = schedulingService({ getDraft });

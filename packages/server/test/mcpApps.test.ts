@@ -739,13 +739,13 @@ describe('MCP Apps send confirmation over HTTP', () => {
     const client = await connectHttp(app, full, 'modern', UI_CAPABILITIES);
     const args = { to: ['ann@example.com'], subject: 'Hi', bodyText: 'Hello' };
     const card = cardOf((await client.callTool({ name: 'preview_send', arguments: args })) as CallToolResult);
-    // The provider times out saving the draft, so its outcome is unknown, but no schedule was stored to send it.
+    // The provider may have saved the draft, but no schedule was stored to send it.
     provider.createDraft.mockRejectedValueOnce(new EmailError('provider_unavailable', 'socket closed'));
     const failed = await client.callTool({
       name: 'send_email',
       arguments: { ...args, sendAt: tomorrow(), idempotencyKey: 'k' },
     });
-    expect(failed.structuredContent).toMatchObject({ data: { kind: 'scheduled', status: 'uncertain' } });
+    expect(failed.structuredContent).toMatchObject({ data: { kind: 'scheduled', status: 'failed' } });
     const fromCard = await client.callTool({
       name: 'send_email',
       arguments: { ...args, idempotencyKey: card.idempotencyKey },

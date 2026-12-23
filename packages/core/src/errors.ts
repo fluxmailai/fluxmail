@@ -199,3 +199,47 @@ export function isDefiniteDeliveryFailure(error: unknown): boolean {
     ].includes(error.code)
   );
 }
+
+const unsent = new WeakSet<object>();
+
+/**
+ * Marks an error as proof that a message was never handed to the mail provider, whatever its code. Mark
+ * only failures that can't happen once the provider may have the message: an unmarked failure is reported
+ * as uncertain, but a wrong mark could make someone send a delivered message twice.
+ */
+export function markUnsent<T>(error: T): T {
+  if (typeof error === 'object' && error !== null) unsent.add(error);
+  return error;
+}
+
+/** Whether `markUnsent` marked an error. */
+export function wasUnsent(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && unsent.has(error);
+}
+
+/** Runs the steps that come before a message is handed to the provider, and marks their failures as unsent. */
+export async function beforeSending<T>(prepare: () => Promise<T>): Promise<T> {
+  try {
+    return await prepare();
+  } catch (error) {
+    throw markUnsent(error);
+  }
+}
+
+/**
+ * Runs the HTTP request that sends a message, and marks failures that happen before the request goes out:
+ * renewing the access token, finding the server, or a refused connection. The request must only be repeated
+ * after the provider rejected it, so that none of these can follow an attempt that may have been accepted.
+ */
+export async function sendingRequest<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (error) {
+    const failure = isEmailError(error) ? error.failure : undefined;
+    const neverRequested =
+      failure?.phase === 'token_refresh' ||
+      failure?.reason === 'host_not_found' ||
+      failure?.reason === 'connection_refused';
+    throw neverRequested ? markUnsent(error) : error;
+  }
+}

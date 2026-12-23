@@ -125,7 +125,7 @@ const DELIVERY_MESSAGES: Record<string, string> = {
 export function deliveryErrorMessage(status: string, code: string): string {
   if (status === 'uncertain')
     return "Fluxmail can't confirm whether the message was sent. Check Sent before sending again.";
-  return DELIVERY_MESSAGES[code] ?? MESSAGES[code] ?? MESSAGES.internal!;
+  return DELIVERY_MESSAGES[code] ?? `${MESSAGES[code] ?? MESSAGES.internal!} The message was not sent.`;
 }
 
 const REQUEST_TIMEOUT_MESSAGE = 'The mail provider took too long to respond.';

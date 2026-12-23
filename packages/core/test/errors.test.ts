@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { EmailError, isDefiniteDeliveryFailure, networkFailure } from '../src/errors.js';
+import {
+  beforeSending,
+  EmailError,
+  isDefiniteDeliveryFailure,
+  networkFailure,
+  sendingRequest,
+  wasUnsent,
+} from '../src/errors.js';
 
 describe('networkFailure', () => {
   it.each([
@@ -59,5 +66,39 @@ describe('isDefiniteDeliveryFailure', () => {
     expect(isDefiniteDeliveryFailure(new EmailError('rate_limited', 'x'))).toBe(true);
     expect(isDefiniteDeliveryFailure(new EmailError('provider_unavailable', 'x'))).toBe(false);
     expect(isDefiniteDeliveryFailure(new Error('socket closed'))).toBe(false);
+  });
+});
+
+describe('unsent messages', () => {
+  const failed = (run: Promise<unknown>) => run.catch((error: unknown) => error);
+
+  it('marks a failure before sending, and keeps the error itself', async () => {
+    const cause = new EmailError('provider_unavailable', 'x');
+    const error = await failed(beforeSending(() => Promise.reject(cause)));
+    expect(error).toBe(cause);
+    expect(wasUnsent(error)).toBe(true);
+    expect(wasUnsent(new EmailError('provider_unavailable', 'x'))).toBe(false);
+    await expect(beforeSending(async () => 'ready')).resolves.toBe('ready');
+  });
+
+  it.each([
+    [{ phase: 'token_refresh', reason: 'connection_reset' }, true],
+    [{ phase: 'request', reason: 'host_not_found' }, true],
+    [{ phase: 'request', reason: 'connection_refused' }, true],
+    [{ phase: 'request', reason: 'connection_reset' }, false],
+    [{ phase: 'request', reason: 'connection_timeout' }, false],
+    [{ phase: 'request', reason: 'network_unreachable' }, false],
+    [{ phase: 'request', reason: 'http_error', httpStatus: 503 }, false],
+    [undefined, false],
+  ] as const)('reads a sending request that failed with %o as unsent: %s', async (failure, unsent) => {
+    const error = await failed(
+      sendingRequest(() => Promise.reject(new EmailError('provider_unavailable', 'x', undefined, failure))),
+    );
+    expect(wasUnsent(error)).toBe(unsent);
+  });
+
+  it('leaves an unrecognized error from a sending request unmarked', async () => {
+    expect(wasUnsent(await failed(sendingRequest(() => Promise.reject(new Error('socket closed')))))).toBe(false);
+    expect(wasUnsent(undefined)).toBe(false);
   });
 });

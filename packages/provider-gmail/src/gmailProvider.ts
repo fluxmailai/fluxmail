@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import type { OAuth2Client } from 'googleapis-common';
 import {
+  beforeSending,
+  sendingRequest,
   EmailError,
   findByFolderName,
   FolderDeleteRefusedError,
@@ -1302,10 +1304,12 @@ export class GmailProvider implements EmailProvider {
 
   async send(input: DraftInput | { draftId: string }): Promise<SendResult> {
     if ('draftId' in input) {
-      const res = await withRetry(
-        () => this.gmail.users.drafts.send({ userId: 'me', requestBody: { id: input.draftId } }),
-        NON_IDEMPOTENT_MAX_RETRIES,
-        isRetryableForNonIdempotentRequest,
+      const res = await sendingRequest(() =>
+        withRetry(
+          () => this.gmail.users.drafts.send({ userId: 'me', requestBody: { id: input.draftId } }),
+          NON_IDEMPOTENT_MAX_RETRIES,
+          isRetryableForNonIdempotentRequest,
+        ),
       );
       return { id: res.data.id ?? '', threadId: res.data.threadId ?? res.data.id ?? '' };
     }
@@ -1313,7 +1317,7 @@ export class GmailProvider implements EmailProvider {
       throw new EmailError('invalid_request', 'Cannot send a message with no recipients');
     }
     if (this.sendRawMessage) {
-      const { draft, from, threading, replyTo, threadId } = await this.composeParts(input);
+      const { draft, from, threading, replyTo, threadId } = await beforeSending(() => this.composeParts(input));
       const stream = buildRawMessageStream(draft, from, threading, replyTo);
       try {
         return await this.sendRawMessage(stream, threadId);
@@ -1321,15 +1325,17 @@ export class GmailProvider implements EmailProvider {
         stream.destroy();
       }
     }
-    const { raw, threadId } = await this.composeRaw(input);
-    const res = await withRetry(
-      () =>
-        this.gmail.users.messages.send({
-          userId: 'me',
-          requestBody: { raw, ...(threadId ? { threadId } : {}) },
-        }),
-      NON_IDEMPOTENT_MAX_RETRIES,
-      isRetryableForNonIdempotentRequest,
+    const { raw, threadId } = await beforeSending(() => this.composeRaw(input));
+    const res = await sendingRequest(() =>
+      withRetry(
+        () =>
+          this.gmail.users.messages.send({
+            userId: 'me',
+            requestBody: { raw, ...(threadId ? { threadId } : {}) },
+          }),
+        NON_IDEMPOTENT_MAX_RETRIES,
+        isRetryableForNonIdempotentRequest,
+      ),
     );
     return { id: res.data.id ?? '', threadId: res.data.threadId ?? res.data.id ?? '' };
   }

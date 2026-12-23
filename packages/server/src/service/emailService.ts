@@ -13,6 +13,7 @@ import {
   parseSingleAddress,
   replySubject,
   selectReplySender,
+  beforeSending,
   type Account,
   type AttachmentInput,
   type AttachmentSource,
@@ -482,7 +483,8 @@ export class EmailService {
     }
     noteOperationProvider(account.provider);
     try {
-      const result = await fn(this.registry.getProvider(resolvedId), resolvedId, account);
+      const provider = await beforeSending(async () => this.registry.getProvider(resolvedId));
+      const result = await fn(provider, resolvedId, account);
       if (account.status === 'auth_error') this.registry.markStatus(resolvedId, 'active');
       return result;
     } catch (err) {
@@ -1376,12 +1378,15 @@ export class EmailService {
           request: { input, sendAt },
         },
         async () => {
-          const result = await this.createSchedule(resolvedId, input, sendAt, (message, contentHash, sendTime) => {
-            if (options.refuseCardRepeat) {
-              this.refuseCardRepeat(coordinator, resolvedId, key, contentHash, sendTime);
-            }
-            this.recordMatch(coordinator, key, message);
-          });
+          // Only a stored schedule sends its draft, so nothing goes out when creating one fails.
+          const result = await beforeSending(() =>
+            this.createSchedule(resolvedId, input, sendAt, (message, contentHash, sendTime) => {
+              if (options.refuseCardRepeat) {
+                this.refuseCardRepeat(coordinator, resolvedId, key, contentHash, sendTime);
+              }
+              this.recordMatch(coordinator, key, message);
+            }),
+          );
           createdSchedule = true;
           return result;
         },
@@ -1409,13 +1414,16 @@ export class EmailService {
     if (!('draftId' in input)) this.assertMailContent(input);
     return this.withProvider(accountId, async (p, resolvedId, account) => {
       if ('draftId' in input) {
-        const draft = await p.getDraft(input.draftId);
-        if (draft.from?.email && draft.from.email.toLowerCase() !== account.email.toLowerCase()) {
-          await this.validateSender(p, resolvedId, account, draft.from.email);
-        }
-        // Sending removes the draft, so find the message it replies to first.
-        const repliedTo = await this.findRepliedMessage(p, input.draftId);
-        onResolved?.(draft, () => this.contentHash(resolvedId, account, { saved: draft }));
+        const repliedTo = await beforeSending(async () => {
+          const draft = await p.getDraft(input.draftId);
+          if (draft.from?.email && draft.from.email.toLowerCase() !== account.email.toLowerCase()) {
+            await this.validateSender(p, resolvedId, account, draft.from.email);
+          }
+          // Sending removes the draft, so find the message it replies to first.
+          const original = await this.findRepliedMessage(p, input.draftId);
+          onResolved?.(draft, () => this.contentHash(resolvedId, account, { saved: draft }));
+          return original;
+        });
         const result = await p.send({ draftId: input.draftId });
         // Sending a scheduled draft now supersedes its schedule.
         const pending = findPendingByDraft(this.db, resolvedId, input.draftId);
@@ -1425,8 +1433,13 @@ export class EmailService {
         }
         return { result, ...(repliedTo ? { original: { id: repliedTo, action: 'reply' as const } } : {}) };
       }
-      const { draft, subject } = await this.resolveSend(p, account, input);
-      onResolved?.({ ...draft, subject }, () => this.contentHash(resolvedId, account, { draft, subject }));
+      const draft = await beforeSending(async () => {
+        const { draft: resolved, subject } = await this.resolveSend(p, account, input);
+        onResolved?.({ ...resolved, subject }, () =>
+          this.contentHash(resolvedId, account, { draft: resolved, subject }),
+        );
+        return resolved;
+      });
       const result = await p.send(draft);
       return {
         result,
@@ -1782,8 +1795,11 @@ export class EmailService {
     onResolved?: (message: MatchedMessage) => void,
   ): Promise<SentMessage> {
     return this.withProvider(accountId, async (p, resolvedId, account) => {
-      const { draft, original } = await this.forwardDraft(p, resolvedId, account, input);
-      onResolved?.(draft);
+      const { draft, original } = await beforeSending(async () => {
+        const forward = await this.forwardDraft(p, resolvedId, account, input);
+        onResolved?.(forward.draft);
+        return forward;
+      });
       return { result: await p.send(draft), original: { id: original.id, action: 'forward' as const } };
     });
   }

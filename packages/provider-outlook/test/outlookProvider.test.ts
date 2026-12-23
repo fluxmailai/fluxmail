@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FolderNameError } from '@fluxmail/core';
+import { FolderNameError, wasUnsent } from '@fluxmail/core';
 import { OutlookProvider } from '../src/outlookProvider.js';
 
 function json(value: unknown, status = 200, headers?: HeadersInit): Response {
@@ -51,6 +51,11 @@ function provider(fetchImpl: typeof fetch) {
     tokenProvider: { getAccessToken: vi.fn().mockResolvedValue('access-token') },
     fetch: fetchImpl,
   });
+}
+
+/** The error `fetch` throws when a request fails with this network code. */
+function fetchFailure(code: string): Error {
+  return new TypeError('fetch failed', { cause: Object.assign(new Error('network'), { code }) });
 }
 
 function ignoredResponse(status: number, cancellationFails = false) {
@@ -721,6 +726,65 @@ describe('OutlookProvider', () => {
       ]);
     },
   );
+
+  it.each([
+    ['the draft could not be created', 'create', () => json({ error: { code: 'x', message: 'x' } }, 503), true],
+    ['the send request found no server', 'send', () => Promise.reject(fetchFailure('ENOTFOUND')), true],
+    ['the send request lost its connection', 'send', () => Promise.reject(fetchFailure('ECONNRESET')), false],
+    ['the send request got a server error', 'send', () => json({ error: { code: 'x', message: 'x' } }, 503), false],
+  ] as const)('says whether a message was never sent when %s', async (_name, step, fail, unsent) => {
+    const sends: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const folder = folderResponse(url);
+      if (folder) return folder;
+      if (url.pathname.endsWith('/send')) {
+        sends.push(url.pathname);
+        return fail();
+      }
+      if (init?.method === 'POST') return step === 'create' ? fail() : json({ id: 'draft-1' }, 201);
+      return json({
+        id: 'draft-1',
+        conversationId: 'thread-1',
+        parentFolderId: 'folder-drafts',
+        toRecipients: [{ emailAddress: { address: 'alex@example.com' } }],
+        createdDateTime: '2026-07-14T12:00:00Z',
+        isDraft: true,
+        attachments: [],
+      });
+    }) as unknown as typeof fetch;
+    const error = await provider(fetchMock)
+      .send({ to: [{ email: 'alex@example.com' }], subject: 'Hi', body: { text: 'Hello' } })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'provider_unavailable' });
+    expect(wasUnsent(error)).toBe(unsent);
+    expect(sends).toHaveLength(step === 'send' ? 1 : 0);
+  });
+
+  it('marks a message as unsent when the access token could not be renewed for the send request', async () => {
+    const getAccessToken = vi.fn().mockResolvedValue('access-token');
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const folder = folderResponse(url);
+      if (folder) return folder;
+      expect(url.pathname).not.toMatch(/\/send$/);
+      getAccessToken.mockRejectedValue(new Error('token endpoint unavailable'));
+      return json({
+        id: 'draft-1',
+        parentFolderId: 'folder-drafts',
+        toRecipients: [{ emailAddress: { address: 'alex@example.com' } }],
+        createdDateTime: '2026-07-14T12:00:00Z',
+        isDraft: true,
+        attachments: [],
+      });
+    }) as unknown as typeof fetch;
+    const outlook = new OutlookProvider({ accountId: 'acct-1', tokenProvider: { getAccessToken }, fetch: fetchMock });
+    await outlook.listFolders();
+    getAccessToken.mockResolvedValue('access-token');
+    const error = await outlook.send({ draftId: 'draft-1' }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ failure: { phase: 'token_refresh' } });
+    expect(wasUnsent(error)).toBe(true);
+  });
 
   it('selects inline content IDs on the Graph file attachment type', async () => {
     const fetchMock = vi.fn(async (input: string | URL | Request) => {

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, gte, inArray, ne, or } from 'drizzle-orm';
-import { EmailError, isDefiniteDeliveryFailure, isEmailError, type SendResult } from '@fluxmail/core';
+import { EmailError, isDefiniteDeliveryFailure, isEmailError, wasUnsent, type SendResult } from '@fluxmail/core';
 import { deliveryOperations, scheduledSends, type FluxmailDb } from '../storage/db.js';
 import { ClientInputError, deliveryErrorMessage } from './publicErrors.js';
 
@@ -33,6 +33,11 @@ export function refuseBeforeSend<E extends object>(error: E): E {
 /** Whether an error was marked by `refuseBeforeSend`. */
 export function wasRefusedBeforeSend(error: unknown): boolean {
   return typeof error === 'object' && error !== null && refusedBeforeSend.has(error);
+}
+
+/** Whether an error proves the message didn't go out. Any other error leaves the outcome uncertain. */
+function wasNotSent(error: unknown): boolean {
+  return isDefiniteDeliveryFailure(error) || wasRefusedBeforeSend(error) || wasUnsent(error);
 }
 
 /** How long after its last heartbeat a delivery still marked as going out has an unknown outcome. */
@@ -112,6 +117,12 @@ function isPermanentScheduledPreflightFailure(error: unknown): boolean {
     (['invalid_request', 'not_found', 'permission_denied', 'unsupported_capability'].includes(error.code) ||
       error.failure?.reason === 'message_unreadable')
   );
+}
+
+/** Whether a scheduled message didn't go out, and sending it again later could work. */
+function isRetryableUnsentFailure(error: unknown): boolean {
+  if (isEmailError(error) && ['auth_expired', 'rate_limited', 'entitlement_exceeded'].includes(error.code)) return true;
+  return wasUnsent(error) && !isPermanentScheduledPreflightFailure(error);
 }
 
 export class DeliveryCoordinator {
@@ -398,7 +409,7 @@ export class DeliveryCoordinator {
       this.db
         .update(deliveryOperations)
         .set({
-          status: isDefiniteDeliveryFailure(error) || wasRefusedBeforeSend(error) ? 'failed' : 'uncertain',
+          status: wasNotSent(error) ? 'failed' : 'uncertain',
           errorCode: isEmailError(error) ? error.code : 'internal',
           updatedAt: Date.now(),
         })
@@ -524,7 +535,7 @@ export class DeliveryCoordinator {
   private async finish(
     id: string,
     deliver: () => Promise<SendResult>,
-    retryConfirmedRejection = false,
+    retryUnsent = false,
   ): Promise<DeliveryOperation> {
     const heartbeat = setInterval(() => {
       try {
@@ -548,11 +559,7 @@ export class DeliveryCoordinator {
         .run();
     } catch (error) {
       failure = error;
-      if (
-        retryConfirmedRejection &&
-        isEmailError(error) &&
-        ['auth_expired', 'rate_limited', 'entitlement_exceeded'].includes(error.code)
-      ) {
+      if (retryUnsent && isRetryableUnsentFailure(error)) {
         this.db
           .update(deliveryOperations)
           .set({ status: 'queued', updatedAt: Date.now() })
@@ -563,7 +570,7 @@ export class DeliveryCoordinator {
       this.db
         .update(deliveryOperations)
         .set({
-          status: isDefiniteDeliveryFailure(error) || wasRefusedBeforeSend(error) ? 'failed' : 'uncertain',
+          status: wasNotSent(error) ? 'failed' : 'uncertain',
           errorCode: isEmailError(error) ? error.code : 'internal',
           updatedAt: Date.now(),
         })

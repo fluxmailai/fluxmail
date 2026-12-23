@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { EmailError } from '@fluxmail/core';
+import { EmailError, markUnsent } from '@fluxmail/core';
 import { accounts, deliveryOperations, openDb, scheduledSends } from '../src/storage/db.js';
 import { createScheduledSend, markSent } from '../src/storage/scheduledSends.js';
 import {
@@ -97,6 +97,25 @@ describe('delivery operations', () => {
     expect((await coordinator.run(input, deliver)).status).toBe('failed');
     expect(deliver).not.toHaveBeenCalled();
     expect(coordinator.sendsSince('member_1', 'acct_1', 0)).toEqual([]);
+  });
+
+  it.each([
+    ['auth_expired', 'The account needs to be connected again. The message was not sent.'],
+    ['rate_limited', 'The mail provider is rate limiting requests. Try again later. The message was not sent.'],
+    ['not_found', 'The draft or original message was not found.'],
+  ] as const)('explains a delivery that failed with %s', async (code, message) => {
+    const operation = await new DeliveryCoordinator(openDb(':memory:')).run(
+      {
+        principalId: 'credential_1',
+        memberId: 'member_1',
+        accountId: 'acct_1',
+        key: code,
+        kind: 'send',
+        request: {},
+      },
+      vi.fn().mockRejectedValue(new EmailError(code, 'private detail')),
+    );
+    expect(operation).toMatchObject({ status: 'failed', error: { code, message } });
   });
 
   it('replays one confirmed result without calling the provider again', async () => {
@@ -496,6 +515,24 @@ describe('delivery operations', () => {
     ).toBe('uncertain');
     await coordinator.fireScheduled('acct_1', 'draft_2', 'schedule_ambiguous', preflight, ambiguous);
     expect(ambiguous).toHaveBeenCalledOnce();
+  });
+
+  it('queues a scheduled send again when it was never sent, unless it can never succeed', async () => {
+    const coordinator = new DeliveryCoordinator(openDb(':memory:'));
+    const preflight = vi.fn(async () => undefined);
+    const fire = (schedule: string, deliver: () => Promise<{ id: string; threadId: string }>) =>
+      coordinator.fireScheduled('acct_1', 'draft_1', schedule, preflight, deliver);
+    const deliver = vi
+      .fn()
+      .mockRejectedValueOnce(markUnsent(new EmailError('provider_unavailable', 'SMTP connection refused')))
+      .mockResolvedValueOnce({ id: 'sent_1', threadId: 'thread_1' });
+    await expect(fire('schedule_down', deliver)).rejects.toMatchObject({ code: 'provider_unavailable' });
+    expect(coordinator.findScheduled('acct_1', 'schedule_down')?.status).toBe('queued');
+    expect((await fire('schedule_down', deliver)).status).toBe('succeeded');
+    expect(deliver).toHaveBeenCalledTimes(2);
+
+    const gone = vi.fn().mockRejectedValue(markUnsent(new EmailError('not_found', 'No draft')));
+    expect((await fire('schedule_gone', gone)).status).toBe('failed');
   });
 
   it('does not resend a claimed schedule after a process restart', async () => {
