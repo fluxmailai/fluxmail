@@ -41,6 +41,8 @@ function server({ uids, dayOf = () => 0, has = () => true, latencyMs = 0, msPerM
   const client = {
     usable: true,
     mailbox: { exists: uids.length },
+    on: vi.fn(),
+    off: vi.fn(),
     async search(query: SearchObject) {
       const set = String(query.uid);
       const covered = named(uids, set);
