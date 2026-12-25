@@ -64,6 +64,15 @@ const TEXT_MIN_MS = 5_000;
 // How far past the soft deadline a page waits for the search context of its first
 // message, which no later page reads again.
 const FIRST_TEXT_GRACE_MS = 10_000;
+// Opening and searching a folder takes at least two round trips, so a mailbox with dozens of folders on a distant
+// server can come up a few seconds short at the soft deadline, and many callers never ask for the next page. A page
+// with a finish deadline goes on when the pace of its latest folders says it can finish the rest by then. The first
+// folders are usually the largest, such as the inbox, so they don't set the pace.
+const PACE_FOLDERS = 10;
+const PACE_MIN_FOLDERS = 5;
+// How long a folder's search may take past the soft deadline. A large or slow folder after quick ones ends the page
+// instead of using up the time meant for the others.
+const LATE_FOLDER_MS = 3_000;
 
 interface Cursor {
   v: 2 | 3;
@@ -164,6 +173,22 @@ function messagesUnavailable(path: string, count: number): SearchDiagnostic {
         ? `Fluxmail couldn't read a message in the folder "${path}", so this result leaves it out. The mail server's reply for it was invalid.`
         : `Fluxmail couldn't read ${count} messages in the folder "${path}", so this result leaves them out. The mail server's replies for them were invalid.`,
   };
+}
+
+/**
+ * When the page stops searching its next folder: LATE_FOLDER_MS from now, if that is past the soft deadline and the
+ * page is on pace to finish the folders that are left by finishDeadlineAt, and the soft deadline otherwise. started
+ * has the time each folder of this page was started, in order.
+ */
+function folderDeadline(page: PageOpts | undefined, started: number[], left: number): number | undefined {
+  const { softDeadlineAt, finishDeadlineAt } = page ?? {};
+  const recent = started.slice(-PACE_FOLDERS);
+  if (softDeadlineAt === undefined || finishDeadlineAt === undefined || recent.length < PACE_MIN_FOLDERS)
+    return softDeadlineAt;
+  const now = Date.now();
+  const msPerFolder = (now - recent[0]!) / recent.length;
+  if (now + left * msPerFolder > finishDeadlineAt) return softDeadlineAt;
+  return Math.max(softDeadlineAt, Math.min(finishDeadlineAt, now + LATE_FOLDER_MS));
 }
 
 /** Lists and searches messages, a page at a time. */
@@ -300,24 +325,33 @@ export abstract class ImapSearch extends ImapMessages {
     // so the page ends without using it again.
     let connectionSpent = false;
     const diagnostics: SearchDiagnostic[] = [];
+    const foldersStarted: number[] = [];
     const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
 
     searchFolders: for (; folderIndex < paths.length; folderIndex++, upperUid = undefined) {
       page?.signal?.throwIfAborted();
-      if (connectionSpent || (page?.softDeadlineAt !== undefined && Date.now() >= page.softDeadlineAt)) {
+      // A full page only checks whether another message matches, which isn't worth the extra time.
+      const softDeadlineAt =
+        items.length < pageSize
+          ? folderDeadline(page, foldersStarted, paths.length - folderIndex)
+          : page?.softDeadlineAt;
+      if (connectionSpent || (softDeadlineAt !== undefined && Date.now() >= softDeadlineAt)) {
         nextCursor = folderIndex === cursor.folder ? cursor : { v: 3, hash, folder: folderIndex };
         incompleteReason = 'time_limit';
         break;
       }
       // A page with a soft deadline searches folders until the deadline, so a mailbox with many
       // folders still reaches the later ones. Without a deadline, a page stops after ten folders.
-      if (page?.softDeadlineAt === undefined && foldersScanned + foldersSkipped >= MAX_FOLDERS_WITHOUT_DEADLINE) {
+      if (softDeadlineAt === undefined && foldersScanned + foldersSkipped >= MAX_FOLDERS_WITHOUT_DEADLINE) {
         nextCursor = { v: 3, hash, folder: folderIndex };
         incompleteReason = 'scan_limit';
         break;
       }
+      foldersStarted.push(Date.now());
       const path = paths[folderIndex]!;
       const itemsBefore = items.length;
+      const diagnosticsBefore = diagnostics.length;
+      const startedLate = page?.softDeadlineAt !== undefined && Date.now() >= page.softDeadlineAt;
       let refused: SearchRefusedError | undefined;
       try {
         await this.withMailbox(
@@ -349,7 +383,7 @@ export abstract class ImapSearch extends ImapMessages {
             // Gmail indexes its search. Other servers may read every message, so a
             // large folder is searched in UID ranges that each finish quickly.
             const windowed =
-              page?.softDeadlineAt !== undefined &&
+              softDeadlineAt !== undefined &&
               !gmailRaw &&
               typeof mailbox?.uidNext === 'number' &&
               mailbox.exists > firstSpan;
@@ -370,7 +404,7 @@ export abstract class ImapSearch extends ImapMessages {
             // folder does once this page has tried another folder, and returns what the
             // page has. The dedicated search connection is closed afterwards.
             const firstTried = foldersScanned + foldersSkipped === 0;
-            const searchDeadlineAt = searchClient && !firstTried ? page?.softDeadlineAt : undefined;
+            const searchDeadlineAt = searchClient && !firstTried ? softDeadlineAt : undefined;
             // Fetch candidates in batches with one UID FETCH each, and look up and save
             // their stored locations once per batch, instead of a round trip per message.
             let msPerCandidate: number | undefined;
@@ -400,8 +434,8 @@ export abstract class ImapSearch extends ImapMessages {
                 if (
                   (index >= batchEnd || perMessageReads) &&
                   (index > 0 || items.length > 0) &&
-                  page?.softDeadlineAt !== undefined &&
-                  Date.now() >= page.softDeadlineAt
+                  softDeadlineAt !== undefined &&
+                  Date.now() >= softDeadlineAt
                 ) {
                   nextCursor = resumeAt(uid);
                   incompleteReason = 'time_limit';
@@ -416,7 +450,7 @@ export abstract class ImapSearch extends ImapMessages {
                   // Without local filters every fetched message joins the page, so fetch
                   // what the page still needs plus one to tell whether more remain. Past
                   // the soft deadline, the one candidate this page must read is enough.
-                  const left = page?.softDeadlineAt === undefined ? Infinity : page.softDeadlineAt - Date.now();
+                  const left = softDeadlineAt === undefined ? Infinity : softDeadlineAt - Date.now();
                   const fitsInTime =
                     left === Infinity
                       ? Infinity
@@ -468,10 +502,12 @@ export abstract class ImapSearch extends ImapMessages {
                   ...(page?.includeSearchContext && query.text
                     ? { searchContextText: query.text, searchContextDiagnostics: messageDiagnostics }
                     : {}),
-                  ...(searchClient && page?.softDeadlineAt !== undefined
+                  ...(searchClient && softDeadlineAt !== undefined
                     ? {
                         textDeadlineAt: Math.max(
-                          page.softDeadlineAt + (items.length > 0 ? 0 : FIRST_TEXT_GRACE_MS),
+                          items.length > 0
+                            ? softDeadlineAt
+                            : (page?.softDeadlineAt ?? softDeadlineAt) + FIRST_TEXT_GRACE_MS,
                           Date.now() + TEXT_MIN_MS,
                         ),
                         onTextLate: () => {
@@ -517,7 +553,7 @@ export abstract class ImapSearch extends ImapMessages {
               }
               const late = await this.addSnippets(client, previews, diagnostics, {
                 signal: page?.signal,
-                deadlineAt: page?.softDeadlineAt,
+                deadlineAt: softDeadlineAt,
                 abandon: searchClient !== undefined,
               });
               // Reading message text survives a dropped connection, but nothing after it would.
@@ -530,7 +566,7 @@ export abstract class ImapSearch extends ImapMessages {
             };
             // Search the folder, reading each search's matches as they come in.
             const searchFolder = async (): Promise<void> => {
-              if (windowed && page?.softDeadlineAt !== undefined && typeof mailbox?.uidNext === 'number') {
+              if (windowed && softDeadlineAt !== undefined && typeof mailbox?.uidNext === 'number') {
                 const resumed = folderIndex === cursor.folder ? cursor : undefined;
                 // A folder this small was one search before, so its ranges may grow to cover all of
                 // it. Deleted mail can leave its few messages spread over many UIDs.
@@ -547,7 +583,7 @@ export abstract class ImapSearch extends ImapMessages {
                     byFetch,
                   },
                   {
-                    deadlineAt: page.softDeadlineAt,
+                    deadlineAt: softDeadlineAt,
                     raceDeadline: searchClient !== undefined,
                     firstRangeMs: firstTried ? SEARCH_FIRST_WINDOW_MS : 0,
                   },
@@ -557,7 +593,7 @@ export abstract class ImapSearch extends ImapMessages {
                     return readCandidates(matches, nextUpper);
                   },
                   resumed?.span === undefined ? firstSpan : Math.min(maxSpan, Math.max(minSpan, resumed.span)),
-                  page.signal,
+                  page?.signal,
                 );
                 span = windows.span;
                 if (windows.abandoned) {
@@ -617,6 +653,23 @@ export abstract class ImapSearch extends ImapMessages {
           reselect,
         );
       } catch (error) {
+        // Without the extra time, the page would have ended before this folder. A server that stops answering here
+        // doesn't lose what the page has, and the next page starts with this folder.
+        if (
+          startedLate &&
+          error instanceof EmailError &&
+          error.code === 'provider_unavailable' &&
+          !unreadableFolder(error) &&
+          !page?.signal?.aborted &&
+          this.closes === closes
+        ) {
+          items.length = itemsBefore;
+          diagnostics.length = diagnosticsBefore;
+          if (searchClient) abandonedConnections.add(searchClient);
+          nextCursor = { v: 3, hash, folder: folderIndex };
+          incompleteReason = 'time_limit';
+          break;
+        }
         // A folder the caller named fails the page. close() discarded this provider, so it must not open a
         // connection for the next folder.
         if (paths.length === 1 || !unreadableFolder(error) || this.closes !== closes) throw error;
