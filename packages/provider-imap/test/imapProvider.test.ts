@@ -2080,6 +2080,178 @@ describe('ImapProvider connection and pagination state', () => {
     expect(readUids).toHaveBeenCalledTimes(12);
   });
 
+  // Each folder takes msPerFolder on a clock that only moves when a folder is read.
+  async function searchDistantFolders(
+    folderCount: number,
+    msPerFolder: (index: number) => number,
+    {
+      finish = true,
+      pageSize = 25,
+      uidsOf = () => [],
+    }: { finish?: boolean; pageSize?: number; uidsOf?: (index: number) => number[] } = {},
+  ) {
+    const folders = Array.from({ length: folderCount }, (_, index) => folder(`Folder ${index + 1}`));
+    const { provider, readUids } = paginationProvider([], folders);
+    const startedAt = Date.now();
+    let now = startedAt;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    readUids.mockImplementation(async () => {
+      const index = readUids.mock.calls.length - 1;
+      now += msPerFolder(index);
+      return uidsOf(index);
+    });
+    const page = await provider
+      .listMessages(
+        {},
+        {
+          pageSize,
+          signal: new AbortController().signal,
+          softDeadlineAt: startedAt + 15_000,
+          ...(finish ? { finishDeadlineAt: startedAt + 23_000 } : {}),
+        },
+      )
+      .finally(() => clock.mockRestore());
+    return { page, provider, readUids, tookMs: now - startedAt };
+  }
+
+  it('finishes the last folders after the soft deadline when it is on pace to', async () => {
+    const { page, readUids, tookMs } = await searchDistantFolders(50, () => 400, {
+      uidsOf: (index) => (index === 45 ? [7] : []),
+    });
+    expect(page.items.map((message) => message.subject)).toEqual(['Folder 46-7']);
+    expect(page.exhausted).toBe(true);
+    expect(page.nextPageToken).toBeUndefined();
+    expect(page.incomplete).toBeUndefined();
+    expect(readUids).toHaveBeenCalledTimes(50);
+    expect(tookMs).toBe(20_000);
+  });
+
+  it('stops at the soft deadline without a finish deadline', async () => {
+    const { page, tookMs } = await searchDistantFolders(50, () => 400, { finish: false });
+    expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(tookMs).toBe(15_200);
+  });
+
+  it('stops a full page at the soft deadline though it is on pace to finish', async () => {
+    const { page, tookMs } = await searchDistantFolders(50, () => 400, {
+      pageSize: 1,
+      uidsOf: (index) => (index === 0 ? [7] : []),
+    });
+    expect(page.items).toHaveLength(1);
+    expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(tookMs).toBe(15_200);
+  });
+
+  it('stops at the soft deadline when it cannot finish the folders soon after it', async () => {
+    const { page, provider, readUids, tookMs } = await searchDistantFolders(80, () => 400);
+    expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(tookMs).toBe(15_200);
+    expect(readUids).toHaveBeenCalledTimes(38);
+
+    readUids.mockResolvedValue([]);
+    const rest = await provider.listMessages(
+      {},
+      { pageToken: page.nextPageToken, softDeadlineAt: Date.now() + 60_000 },
+    );
+    expect(rest.exhausted).toBe(true);
+    expect(readUids).toHaveBeenCalledTimes(80);
+  });
+
+  it('stops after the soft deadline once the folders slow down', async () => {
+    // On pace to finish at 20 seconds until folders 41 on take 2 seconds each. After one of them the rest no longer fit.
+    const { page, readUids, tookMs } = await searchDistantFolders(50, (index) => (index < 40 ? 400 : 2_000));
+    expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+    expect(page.nextPageToken).toBeTruthy();
+    expect(readUids).toHaveBeenCalledTimes(41);
+    expect(tookMs).toBe(18_000);
+  });
+
+  it('does not judge the pace from a few folders', async () => {
+    const { page, tookMs } = await searchDistantFolders(5, () => 4_000);
+    expect(page).toMatchObject({ exhausted: false, incompleteReason: 'time_limit' });
+    expect(tookMs).toBe(16_000);
+  });
+
+  // Folders take 400 ms each, so the 11th starts at 4 seconds and the 41st at 16 seconds.
+  it.each([
+    { stalled: 11, endsAt: 15_000 },
+    { stalled: 41, endsAt: 19_000 },
+  ])('ends the page at $endsAt ms when folder $stalled of 50 stalls', async ({ stalled, endsAt }) => {
+    vi.useFakeTimers();
+    try {
+      const folders = Array.from({ length: 50 }, (_, index) => folder(`Folder ${index + 1}`));
+      const { provider, readUids } = paginationProvider([], folders);
+      readUids.mockImplementation(async () => {
+        if (readUids.mock.calls.length === stalled) return new Promise<number[]>(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return [];
+      });
+      const startedAt = Date.now();
+      const listing = provider
+        .listMessages(
+          {},
+          {
+            signal: new AbortController().signal,
+            softDeadlineAt: startedAt + 15_000,
+            finishDeadlineAt: startedAt + 23_000,
+          },
+        )
+        .then((page) => ({ page, tookMs: Date.now() - startedAt }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      const { page, tookMs } = await listing;
+      expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+      expect(page.nextPageToken).toBeTruthy();
+      expect(tookMs).toBe(endsAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['select', 'read'] as const)('keeps the page when the server drops a late folder at %s', async (step) => {
+    const folders = Array.from({ length: 50 }, (_, index) => folder(`Folder ${index + 1}`));
+    const { provider, readUids, getMailboxLock } = paginationProvider([], folders);
+    const lock = getMailboxLock.getMockImplementation()!;
+    const startedAt = Date.now();
+    let now = startedAt;
+    let failAt = 41;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const dropped = () => Object.assign(new Error('Socket timeout'), { code: 'ETIMEOUT' });
+    getMailboxLock.mockImplementation(async (path: string) => {
+      if (step === 'select' && path === `Folder ${failAt}`) throw dropped();
+      return lock(path);
+    });
+    readUids.mockImplementation(async () => {
+      const path = getMailboxLock.mock.calls.at(-1)![0];
+      if (step === 'read' && path === `Folder ${failAt}`) throw dropped();
+      now += 400;
+      return path === 'Folder 3' || path === 'Folder 41' ? [7] : [];
+    });
+    const search = (pageToken?: string) =>
+      provider.listMessages(
+        {},
+        {
+          signal: new AbortController().signal,
+          softDeadlineAt: now + 15_000,
+          finishDeadlineAt: now + 23_000,
+          ...(pageToken ? { pageToken } : {}),
+        },
+      );
+    try {
+      const page = await search();
+      expect(page.items.map((message) => message.subject)).toEqual(['Folder 3-7']);
+      expect(page).toMatchObject({ exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+      failAt = 0;
+      const rest = await search(page.nextPageToken);
+      expect(rest.items.map((message) => message.subject)).toEqual(['Folder 41-7']);
+      expect(rest.exhausted).toBe(true);
+      // Before the soft deadline, a dropped connection still fails the search.
+      failAt = 20;
+      await expect(search()).rejects.toMatchObject({ code: 'provider_unavailable' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('returns a resumable page when the soft deadline is already reached', async () => {
     const { provider, search } = paginationProvider([2, 1], [folder('INBOX')]);
 

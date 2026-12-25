@@ -311,6 +311,12 @@ export interface PageOpts {
   signal?: AbortSignal;
   /** Internal soft deadline. Providers return a resumable page at the next safe boundary. */
   softDeadlineAt?: number;
+  /**
+   * Internal. A search of several folders that is on pace to finish the rest by this time may go past
+   * softDeadlineAt to do so. Set it only when the hard deadline leaves room for a server that stops answering
+   * after it, since a page that is aborted returns nothing, and when no other work waits on the soft deadline.
+   */
+  finishDeadlineAt?: number;
 }
 
 export type SearchDiagnosticSeverity = 'error' | 'warning';
