@@ -4,6 +4,8 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-26
+
 ### Fixed
 
 - [MCP / CLI / REST] End a send or forward as `failed` when it stops before the message goes out, such as when its draft or the original message can't be read, or when an IMAP account's SMTP server can't be reached. It ended as `uncertain` before and asked you to check Sent. A send that may have gone out is still `uncertain` ([#464](https://github.com/fluxmailai/fluxmail/pull/464))
@@ -794,7 +796,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.1...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.2...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -844,3 +846,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.36.0]: https://github.com/fluxmailai/fluxmail/compare/v0.35.2...v0.36.0
 [0.37.0]: https://github.com/fluxmailai/fluxmail/compare/v0.36.0...v0.37.0
 [0.37.1]: https://github.com/fluxmailai/fluxmail/compare/v0.37.0...v0.37.1
+[0.37.2]: https://github.com/fluxmailai/fluxmail/compare/v0.37.1...v0.37.2
