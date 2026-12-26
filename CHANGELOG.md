@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP / CLI / REST] Stop retrying a scheduled message that keeps failing 24 hours after its scheduled time, and mark it `failed`. It was retried with no limit, so an old message could go out weeks later. Its `lastError` says that it wasn't sent and why ([#467](https://github.com/fluxmailai/fluxmail/pull/467))
+
 ## [0.37.2] - 2026-12-26
 
 ### Fixed

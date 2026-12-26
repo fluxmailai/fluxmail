@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { and, eq, lte, or } from 'drizzle-orm';
+import { and, eq, lte, or, sql } from 'drizzle-orm';
 import { EmailError } from '@fluxmail/core';
 import { scheduledSends, type FluxmailDb } from './db.js';
 
@@ -163,7 +163,10 @@ export function markSent(db: FluxmailDb, id: string, result: { id: string; threa
     .run();
 }
 
-/** Atomically claim a due row so only one scheduler process can dispatch it. */
+/**
+ * Atomically claim a due row so only one scheduler process can dispatch it. Taking over a claim that ran out
+ * counts the try that never finished, and dates a first try by when its claim ran out.
+ */
 export function claimScheduledSend(
   db: FluxmailDb,
   id: string,
@@ -173,7 +176,13 @@ export function claimScheduledSend(
   const token = randomBytes(12).toString('hex');
   const result = db
     .update(scheduledSends)
-    .set({ status: 'sending', claimToken: token, claimUntil: now + leaseMs })
+    .set({
+      status: 'sending',
+      claimToken: token,
+      claimUntil: now + leaseMs,
+      attempts: sql`${scheduledSends.attempts} + (${scheduledSends.status} = 'sending')`,
+      nextAttemptAt: sql`CASE WHEN ${scheduledSends.status} = 'sending' AND ${scheduledSends.attempts} = 0 THEN ${scheduledSends.claimUntil} ELSE ${scheduledSends.nextAttemptAt} END`,
+    })
     .where(
       and(
         eq(scheduledSends.id, id),
@@ -234,6 +243,34 @@ export function renewClaim(db: FluxmailDb, id: string, token: string, now: numbe
   );
 }
 
+/** How long after its scheduled time a message that hasn't gone out is still retried. Cloud uses the same limit. */
+const RETRY_WINDOW_MS = 24 * 3_600_000;
+/** Tries a message gets, about 15 minutes in all, when its first try comes near the end of its retry window or later. */
+const MIN_ATTEMPTS = 6;
+/** How long a try may take or be overdue, for example behind slow sends, before the worker must have been stopped. */
+const STOPPED_MS = 3_600_000;
+
+function retryDelay(attempt: number): number {
+  return Math.min(30_000 * 2 ** Math.min(attempt - 1, 5), 15 * 60_000);
+}
+
+/** Whether a message whose try, claimed at `claimedAt`, just failed has no retry left. */
+export function isOutOfRetries(row: ScheduledSendRow, claimedAt: number, now: number): boolean {
+  const attempt = row.attempts + 1;
+  if (now + retryDelay(attempt) < row.sendAt + RETRY_WINDOW_MS) return false;
+  return attempt >= MIN_ATTEMPTS || now - claimedAt > STOPPED_MS;
+}
+
+/**
+ * Whether a claimed message that was tried before is past its retries and must not go out now. That happens when
+ * no worker ran as the retry window ended, or when tries keep stopping the worker. A message that was never tried
+ * still goes out late.
+ */
+export function missedRetryWindow(row: ScheduledSendRow, now: number): boolean {
+  if (row.attempts === 0 || now < row.sendAt + RETRY_WINDOW_MS) return false;
+  return row.attempts >= MIN_ATTEMPTS || now - row.nextAttemptAt > STOPPED_MS;
+}
+
 /** Persist the attempt and its deadline in the same transaction that releases ownership. */
 export function retryClaim(
   db: FluxmailDb,
@@ -246,7 +283,7 @@ export function retryClaim(
     const row = getScheduledSend(tx, id);
     if (!row || row.claimToken !== token || row.status !== 'sending') return undefined;
     const attempt = row.attempts + 1;
-    const nextAttemptAt = now + Math.min(30_000 * 2 ** Math.min(attempt - 1, 5), 15 * 60_000);
+    const nextAttemptAt = now + retryDelay(attempt);
     const result = tx
       .update(scheduledSends)
       .set({

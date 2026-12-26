@@ -117,6 +117,8 @@ const MESSAGES: Record<string, string> = {
 
 const DELIVERY_MESSAGES: Record<string, string> = {
   canceled: 'The scheduled send was canceled.',
+  expired:
+    "An earlier try didn't send the scheduled message, and it is now a day or more past its time, so Fluxmail stopped trying. The message was not sent.",
   invalid_request: 'The mail provider rejected this message. Check its recipients and attachments.',
   not_found: 'The draft or original message was not found.',
 };

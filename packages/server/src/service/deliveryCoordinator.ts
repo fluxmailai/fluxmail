@@ -324,6 +324,54 @@ export class DeliveryCoordinator {
       .run();
   }
 
+  /**
+   * Fails a schedule that `token` claims and its delivery together, so neither is tried again. Returns false and
+   * changes nothing when another worker owns the claim, or when the delivery's status shows that the message may
+   * have gone out.
+   */
+  abandonScheduled(
+    scheduleId: string,
+    token: string,
+    failure: { code: string; lastError: string; attempts: number },
+  ): boolean {
+    return this.db.transaction(
+      (tx) => {
+        const operation = tx
+          .select({ id: deliveryOperations.id, status: deliveryOperations.status })
+          .from(deliveryOperations)
+          .where(eq(deliveryOperations.scheduleId, scheduleId))
+          .get();
+        if (operation && operation.status !== 'queued' && operation.status !== 'failed') return false;
+        const abandoned = tx
+          .update(scheduledSends)
+          .set({
+            status: 'failed',
+            attempts: failure.attempts,
+            lastError: failure.lastError,
+            claimToken: null,
+            claimUntil: null,
+          })
+          .where(
+            and(
+              eq(scheduledSends.id, scheduleId),
+              eq(scheduledSends.claimToken, token),
+              eq(scheduledSends.status, 'sending'),
+            ),
+          )
+          .run();
+        if (abandoned.changes === 0) return false;
+        if (operation?.status === 'queued') {
+          tx.update(deliveryOperations)
+            .set({ status: 'failed', errorCode: failure.code, updatedAt: Date.now() })
+            .where(eq(deliveryOperations.id, operation.id))
+            .run();
+        }
+        return true;
+      },
+      { behavior: 'immediate' },
+    );
+  }
+
   queueScheduled(accountId: string, scheduleId: string, draftId: string): DeliveryOperation {
     const now = Date.now();
     const id = `dop_${randomBytes(12).toString('hex')}`;

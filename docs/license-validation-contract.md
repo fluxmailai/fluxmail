@@ -109,8 +109,9 @@ drop the old pin.
   in the CLI and on MCP tool results.
 - After the grace period, the instance drops to Personal-plan caps. If usage
   still exceeds them, MCP tool calls (except `get_status`) fail and scheduled
-  sends are held until the license is renewed or usage is trimmed to fit. The
-  CLI is never blocked, so recovery is always possible.
+  sends are held until the license is renewed or usage is trimmed to fit. A
+  message that had already failed to send ends as failed instead of going out
+  when the hold ends more than 24 hours after its scheduled time. The CLI is never blocked, so recovery is always possible.
 - When a new lease lowers the caps below current usage while the license is
   still valid (for example, after lowering the Business member limit), the instance
   records when it first saw the overage and keeps email tools working for 7

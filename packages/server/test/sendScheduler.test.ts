@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { eq } from 'drizzle-orm';
 import * as scheduledStorage from '../src/storage/scheduledSends.js';
 import { EmailError } from '@fluxmail/core';
-import { accounts, openDb, scheduledSends, type FluxmailDb } from '../src/storage/db.js';
+import { accounts, deliveryOperations, openDb, scheduledSends, type FluxmailDb } from '../src/storage/db.js';
 import {
   claimScheduledSend,
   cancelScheduledSend,
@@ -596,7 +596,6 @@ describe('SendScheduler', () => {
       claimScheduledSend(db, row.id, Date.now() - 6 * 60_000, 5 * 60_000);
       coordinator.queueScheduled('acct_1', row.id, row.draftId);
       if (status !== 'queued') {
-        const { deliveryOperations } = await import('../src/storage/db.js');
         db.update(deliveryOperations)
           .set({
             status,
@@ -617,4 +616,291 @@ describe('SendScheduler', () => {
       if (status === 'succeeded') expect(getScheduledSend(db, row.id)?.sentMessageId).toBe('recorded');
     },
   );
+
+  describe('retry limit', () => {
+    const HOUR = 3_600_000;
+    let coordinator: DeliveryCoordinator;
+    let preflight: Mock<() => Promise<void>>;
+
+    beforeEach(() => {
+      coordinator = new DeliveryCoordinator(db);
+      preflight = vi.fn<() => Promise<void>>().mockRejectedValue(new EmailError('auth_expired', 'token expired'));
+      scheduler = worker();
+    });
+
+    function worker(): SendScheduler {
+      return new SendScheduler(
+        db,
+        {
+          send,
+          enforceQuota,
+          deliverScheduled: (accountId, draftId, scheduleId, ownsClaim) =>
+            coordinator.fireScheduled(accountId, draftId, scheduleId, preflight, send, ownsClaim),
+        },
+        logger,
+      );
+    }
+
+    function scheduleAt(sendAt: number) {
+      const row = createScheduledSend(db, { accountId: 'acct_1', draftId: 'draft_1', sendAt });
+      coordinator.queueScheduled('acct_1', row.id, row.draftId);
+      return row;
+    }
+
+    /** Runs each retry when it comes due, without simulating the polls in between. */
+    async function retryUntilSettled(id: string): Promise<void> {
+      for (let i = 0; i < 200; i++) {
+        scheduler.wake();
+        await vi.advanceTimersByTimeAsync(0);
+        const row = getScheduledSend(db, id)!;
+        if (row.status !== 'pending') return;
+        vi.setSystemTime(row.nextAttemptAt);
+      }
+      throw new Error('The schedule never settled.');
+    }
+
+    it('fails a message that kept failing for 24 hours after its scheduled time, however early it was scheduled', async () => {
+      const sendAt = Date.now() + 90 * 24 * HOUR;
+      const row = scheduleAt(sendAt);
+      scheduler.start();
+      await settle();
+      expect(preflight).not.toHaveBeenCalled();
+
+      vi.setSystemTime(sendAt);
+      await retryUntilSettled(row.id);
+
+      const failed = getScheduledSend(db, row.id)!;
+      expect(failed.status).toBe('failed');
+      expect(failed.lastError).toContain(
+        "This message wasn't sent. Fluxmail stopped trying because it was about a day or more past",
+      );
+      expect(failed.lastError).toContain('Last error: token expired');
+      expect(failed.attempts).toBe(preflight.mock.calls.length);
+      expect(Date.now() - sendAt).toBeGreaterThan(23.5 * HOUR);
+      expect(Date.now() - sendAt).toBeLessThan(24 * HOUR);
+      expect(coordinator.findScheduled('acct_1', row.id)).toMatchObject({
+        status: 'failed',
+        error: { code: 'auth_expired', message: expect.stringContaining('The message was not sent.') },
+      });
+      expect(logWarn).toHaveBeenLastCalledWith(
+        'scheduler.send_abandoned',
+        expect.any(String),
+        expect.objectContaining({ code: 'auth_expired' }),
+        { details: { attempts: failed.attempts, reason: 'auth_expired' } },
+      );
+
+      // The mailbox works again weeks later, and the old message stays unsent.
+      preflight.mockResolvedValue(undefined);
+      vi.setSystemTime(Date.now() + 21 * 24 * HOUR);
+      scheduler.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("doesn't send a message whose retries ran out while no worker was running", async () => {
+      const row = scheduleAt(Date.now() - 1);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'pending', attempts: 1 });
+      await scheduler.stop();
+
+      preflight.mockResolvedValue(undefined);
+      vi.setSystemTime(Date.now() + 21 * 24 * HOUR);
+      scheduler = worker();
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(preflight).toHaveBeenCalledOnce();
+      expect(send).not.toHaveBeenCalled();
+      expect(getScheduledSend(db, row.id)).toMatchObject({
+        status: 'failed',
+        lastError: expect.stringContaining('Last error: token expired'),
+      });
+      expect(coordinator.findScheduled('acct_1', row.id)).toMatchObject({
+        status: 'failed',
+        error: { code: 'expired', message: expect.stringContaining('The message was not sent.') },
+      });
+    });
+
+    it('retries after a restart within 24 hours', async () => {
+      const row = scheduleAt(Date.now() - 1);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await scheduler.stop();
+
+      preflight.mockResolvedValue(undefined);
+      vi.setSystemTime(Date.now() + 23 * HOUR);
+      scheduler = worker();
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getScheduledSend(db, row.id)?.status).toBe('sent');
+    });
+
+    it('retries a message first tried long after its time for about 15 minutes', async () => {
+      const row = scheduleAt(Date.now() - 3 * 24 * HOUR);
+      const start = Date.now();
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'pending', attempts: 1 });
+
+      await retryUntilSettled(row.id);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'failed', attempts: 6 });
+      expect(preflight).toHaveBeenCalledTimes(6);
+      expect(Date.now() - start).toBe(930_000);
+    });
+
+    it('sends a message first tried long after its time when a retry works', async () => {
+      preflight.mockReset();
+      preflight.mockRejectedValueOnce(new EmailError('provider_unavailable', 'offline')).mockResolvedValue(undefined);
+      const row = scheduleAt(Date.now() - 3 * 24 * HOUR);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(getScheduledSend(db, row.id)?.status).toBe('sent');
+      expect(send).toHaveBeenCalledOnce();
+    });
+
+    it.each(['sending', 'succeeded'] as const)(
+      "doesn't call a message unsent when its delivery is recorded as %s",
+      async (status) => {
+        const row = scheduleAt(Date.now() - 21 * 24 * HOUR);
+        db.update(scheduledSends).set({ attempts: 3, lastError: 'token expired' }).run();
+        db.update(deliveryOperations)
+          .set({
+            status,
+            ...(status === 'succeeded' ? { resultJson: JSON.stringify({ id: 'recorded', threadId: 'thread' }) } : {}),
+          })
+          .run();
+        scheduler.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send).not.toHaveBeenCalled();
+        expect(getScheduledSend(db, row.id)?.status).toBe(status === 'sending' ? 'uncertain' : 'sent');
+      },
+    );
+
+    it('keeps holding a message over the plan quota past 24 hours', async () => {
+      enforceQuota.mockImplementation(() => {
+        throw new EmailError('entitlement_exceeded', 'over the plan quota');
+      });
+      preflight.mockResolvedValue(undefined);
+      const row = scheduleAt(Date.now() - 1);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.setSystemTime(Date.now() + 48 * HOUR);
+      scheduler.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'pending', attempts: 0 });
+
+      enforceQuota.mockReturnValue(undefined);
+      scheduler.licenseRefreshed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getScheduledSend(db, row.id)?.status).toBe('sent');
+    });
+
+    it('fails a message that had failed before a plan quota hold outlasted its retries', async () => {
+      const row = scheduleAt(Date.now() - 1);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'pending', attempts: 1 });
+
+      enforceQuota.mockImplementationOnce(() => {
+        throw new EmailError('entitlement_exceeded', 'over the plan quota');
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'pending', lastError: 'over the plan quota' });
+      vi.setSystemTime(Date.now() + 48 * HOUR);
+      preflight.mockResolvedValue(undefined);
+      scheduler.licenseRefreshed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+      expect(getScheduledSend(db, row.id)?.status).toBe('failed');
+    });
+
+    it.each([1, 2])('fails try %i when the computer slept through the 24 hours during it', async (attempt) => {
+      const row = scheduleAt(Date.now() - 1);
+      if (attempt === 2) {
+        scheduler.start();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      let fail!: (error: unknown) => void;
+      preflight.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(attempt === 2 ? 30_000 : 0);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'sending', attempts: attempt - 1 });
+
+      vi.setSystemTime(Date.now() + 21 * 24 * HOUR);
+      fail(new EmailError('provider_unavailable', 'connection lost'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'failed', attempts: attempt });
+    });
+
+    it.each([60_000, 10_000])(
+      'gives a message first tried %i ms before the 24 hours end every late try',
+      async (left) => {
+        const row = scheduleAt(Date.now() - 24 * HOUR + left);
+        scheduler.start();
+        await vi.advanceTimersByTimeAsync(0);
+        await retryUntilSettled(row.id);
+        expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'failed', attempts: 6 });
+      },
+    );
+
+    it('drops an old message even when recording that fails at first', async () => {
+      preflight.mockResolvedValue(undefined);
+      const row = scheduleAt(Date.now() - 21 * 24 * HOUR);
+      db.update(scheduledSends)
+        .set({ attempts: 1, nextAttemptAt: row.sendAt + 30_000 })
+        .run();
+      vi.spyOn(DeliveryCoordinator.prototype, 'abandonScheduled').mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+      expect(getScheduledSend(db, row.id)?.status).toBe('failed');
+    });
+
+    it('still fails an old message when the worker stops before it can record that', async () => {
+      preflight.mockResolvedValue(undefined);
+      const row = scheduleAt(Date.now() - 21 * 24 * HOUR);
+      db.update(scheduledSends)
+        .set({ attempts: 1, nextAttemptAt: row.sendAt + 30_000 })
+        .run();
+      claimScheduledSend(db, row.id, Date.now() - 5 * 60_000, 5 * 60_000);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+      expect(getScheduledSend(db, row.id)?.status).toBe('failed');
+    });
+
+    it('stops trying a message whose tries keep stopping the worker', async () => {
+      preflight.mockResolvedValue(undefined);
+      const row = scheduleAt(Date.now() - 1);
+      // Each worker stops before the message goes out, so its claim runs out.
+      let now = Date.now();
+      for (let i = 0; i < 3; i++, now += 5 * 60_000) claimScheduledSend(db, row.id, now, 5 * 60_000);
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'sending', attempts: 2 });
+
+      vi.setSystemTime(now + 21 * 24 * HOUR);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'failed', attempts: 3 });
+      expect(coordinator.findScheduled('acct_1', row.id)).toMatchObject({
+        status: 'failed',
+        error: { code: 'expired' },
+      });
+    });
+
+    it('stops trying a message first tried long after its time when its tries keep stopping the worker', async () => {
+      preflight.mockResolvedValue(undefined);
+      const row = scheduleAt(Date.now() - 3 * 24 * HOUR);
+      let now = Date.now();
+      for (let i = 0; i < 6; i++, now += 5 * 60_000) claimScheduledSend(db, row.id, now, 5 * 60_000);
+      vi.setSystemTime(now);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+      expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'failed', attempts: 6 });
+    });
+  });
 });
