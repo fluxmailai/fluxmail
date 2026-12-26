@@ -1,5 +1,5 @@
 import { isEmailError, type SendResult } from '@fluxmail/core';
-import type { DeliveryOperation } from '../service/deliveryCoordinator.js';
+import { DeliveryCoordinator, type DeliveryOperation } from '../service/deliveryCoordinator.js';
 import type { FluxmailDb } from '../storage/db.js';
 import { logFailure, type Logger } from '../logging.js';
 import {
@@ -7,8 +7,10 @@ import {
   completeClaim,
   failClaim,
   holdPending,
+  isOutOfRetries,
   listActive,
   listClaimable,
+  missedRetryWindow,
   renewClaim,
   retryClaim,
   uncertainClaim,
@@ -32,6 +34,15 @@ const QUOTA_RECHECK_MS = 15 * 60_000;
 const CLAIM_LEASE_MS = 5 * 60_000;
 const CLAIM_RENEW_MS = 60_000;
 const PERMANENT_CODES = new Set(['not_found', 'invalid_request', 'permission_denied', 'unsupported_capability']);
+
+/** Tells the user why an unsent message is no longer retried. */
+function gaveUp(lastError: string | null): string {
+  return (
+    "This message wasn't sent. Fluxmail stopped trying because it was about a day or more past its scheduled time. " +
+    'If its draft is still in the mailbox, you can send it or schedule it again.' +
+    (lastError ? ` Last error: ${lastError}` : '')
+  );
+}
 
 /** Instance-wide delivery worker, explicitly started by serve or scheduled run. */
 export class SendScheduler {
@@ -117,8 +128,10 @@ export class SendScheduler {
   }
 
   private async fire(row: ScheduledSendRow): Promise<void> {
-    const claim = claimScheduledSend(this.db, row.id, Date.now(), CLAIM_LEASE_MS);
+    const claimedAt = Date.now();
+    const claim = claimScheduledSend(this.db, row.id, claimedAt, CLAIM_LEASE_MS);
     if (!claim) return;
+    const missed = missedRetryWindow(claim.row, claimedAt);
     let lostOwnership = false;
     const ownsClaim = (): boolean => {
       if (lostOwnership) return false;
@@ -130,10 +143,21 @@ export class SendScheduler {
       lostOwnership = true;
       return false;
     };
+    /** Ends a message that never went out. Returns false when it may have, or when this worker lost its claim. */
+    const abandon = (attempts: number, code: string, lastError: string | null, cause?: unknown): boolean => {
+      const failure = { code, lastError: gaveUp(lastError), attempts };
+      if (!new DeliveryCoordinator(this.db).abandonScheduled(row.id, claim.token, failure)) return false;
+      this.logger?.warn('scheduler.send_abandoned', 'A scheduled message ran out of retries.', cause, {
+        details: { attempts, reason: code },
+      });
+      return true;
+    };
     const heartbeat = setInterval(ownsClaim, CLAIM_RENEW_MS);
     heartbeat.unref();
     try {
       if (!ownsClaim()) return;
+      const { attempts, lastError } = claim.row;
+      if (missed && abandon(attempts, 'expired', lastError)) return;
       const operation = this.service.deliverScheduled
         ? await this.service.deliverScheduled(claim.row.accountId, claim.row.draftId, row.id, ownsClaim)
         : {
@@ -167,6 +191,9 @@ export class SendScheduler {
                 : message,
         );
       } else {
+        const code = isEmailError(err) ? err.code : 'internal';
+        const giveUp = missed || isOutOfRetries(claim.row, claimedAt, Date.now());
+        if (giveUp && abandon(claim.row.attempts + 1, code, message, err)) return;
         const attempt = retryClaim(this.db, row.id, claim.token, message);
         if (attempt !== undefined)
           logFailure(this.logger, 'scheduler.send_retry', err, { details: { attempt, permanent: false } });

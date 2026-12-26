@@ -182,13 +182,13 @@ describe('scheduled sends storage', () => {
     completeClaim(db, row.id, first.token, { id: 'wrong', threadId: 'wrong' });
     failClaim(db, row.id, first.token, 'wrong');
     uncertainClaim(db, row.id, first.token, 'wrong');
-    expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'sending', claimToken: second.token, attempts: 0 });
+    expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'sending', claimToken: second.token, attempts: 1 });
     expect(renewClaim(db, row.id, second.token, 102, 100)).toBe(true);
-    expect(retryClaim(db, row.id, second.token, 'error', 102)).toBe(1);
-    expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'pending', attempts: 1, nextAttemptAt: 30_102 });
+    expect(retryClaim(db, row.id, second.token, 'error', 102)).toBe(2);
+    expect(getScheduledSend(db, row.id)).toMatchObject({ status: 'pending', attempts: 2, nextAttemptAt: 60_102 });
     expect(renewClaim(db, row.id, second.token, 103, 100)).toBe(false);
-    expect(listClaimable(db, 30_101)).toEqual([]);
-    expect(claimScheduledSend(db, row.id, 30_101, 100)).toBeUndefined();
+    expect(listClaimable(db, 60_101)).toEqual([]);
+    expect(claimScheduledSend(db, row.id, 60_101, 100)).toBeUndefined();
   });
 
   it('persists doubling retry delays capped at fifteen minutes without limiting attempts', () => {
