@@ -4,6 +4,8 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.37.3] - 2026-12-27
+
 ### Fixed
 
 - [MCP / CLI / REST] Stop retrying a scheduled message that keeps failing 24 hours after its scheduled time, and mark it `failed`. It was retried with no limit, so an old message could go out weeks later. Its `lastError` says that it wasn't sent and why ([#467](https://github.com/fluxmailai/fluxmail/pull/467))
@@ -803,7 +805,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.2...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.3...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -854,3 +856,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.37.0]: https://github.com/fluxmailai/fluxmail/compare/v0.36.0...v0.37.0
 [0.37.1]: https://github.com/fluxmailai/fluxmail/compare/v0.37.0...v0.37.1
 [0.37.2]: https://github.com/fluxmailai/fluxmail/compare/v0.37.1...v0.37.2
+[0.37.3]: https://github.com/fluxmailai/fluxmail/compare/v0.37.2...v0.37.3
