@@ -34,14 +34,17 @@ import {
   abandonedConnections,
   untilDeadline,
   searchUntil,
+  searchDatesUntil,
   SEARCH_WINDOW_UIDS,
   SEARCH_WINDOW_TEXT_UIDS,
   SEARCH_WINDOW_MIN_UIDS,
   SEARCH_WINDOW_TEXT_MIN_UIDS,
   SEARCH_WINDOW_MAX_UIDS,
   SEARCH_FIRST_WINDOW_MS,
+  DATE_SEARCH_MIN_MS,
   searchWindows,
   type FetchAnswers,
+  type ReadDates,
   answeredByFetch,
   matchingUids,
 } from './searchWindows.js';
@@ -74,6 +77,10 @@ const PACE_MIN_FOLDERS = 5;
 // instead of using up the time meant for the others.
 const LATE_FOLDER_MS = 3_000;
 
+// Yahoo's servers, which also hold AOL's, AT&T's and Verizon's mail, take as long to search the dates of a few
+// messages as of a whole folder, often longer than a page has.
+const SLOW_DATE_SEARCH_HOST = /(^|\.)(yahoo|aol|att|verizon)\./i;
+
 interface Cursor {
   v: 2 | 3;
   hash: string;
@@ -94,6 +101,8 @@ interface Cursor {
    * exhausted.
    */
   skipped?: true;
+  /** Where to read dates from the messages, after an earlier page's search for them did badly: this folder or all. */
+  readDates?: ReadDates;
   /** No folder opened on the pages before, so a search that opens none of the rest fails. */
   noneOpened?: true;
 }
@@ -123,6 +132,7 @@ function decodeCursor(value: string | undefined, hash: string): Cursor {
       (parsed.span !== undefined && (!Number.isInteger(parsed.span) || parsed.span < 1)) ||
       (parsed.retry !== undefined && parsed.retry !== true) ||
       (parsed.skipped !== undefined && parsed.skipped !== true) ||
+      (parsed.readDates !== undefined && parsed.readDates !== 'folder' && parsed.readDates !== 'all') ||
       (parsed.noneOpened !== undefined && parsed.noneOpened !== true) ||
       (parsed.v === 3 && parsed.upperUid !== undefined && (!parsed.mailbox || !parsed.uidValidity))
     ) {
@@ -161,6 +171,16 @@ function searchUnavailable(path: string): SearchDiagnostic {
     code: 'folder_unavailable',
     severity: 'warning',
     message: `The mail server refused to search the folder "${path}", so this result may leave out its mail.`,
+  };
+}
+
+/** Tells a page with nothing on it yet from a search that found nothing. */
+function searchIncomplete(): SearchDiagnostic {
+  return {
+    code: 'search_incomplete',
+    severity: 'warning',
+    message:
+      'This page is empty because the search stopped before it had checked all the mail, so there may still be matches. Read the next page to keep searching.',
   };
 }
 
@@ -326,6 +346,8 @@ export abstract class ImapSearch extends ImapMessages {
     let connectionSpent = false;
     const diagnostics: SearchDiagnostic[] = [];
     const foldersStarted: number[] = [];
+    let readAllDates = cursor.readDates === 'all';
+    let readDatesIn = cursor.readDates === 'folder' ? cursor.folder : undefined;
     const localFilter = query.hasAttachment !== undefined || query.after !== undefined || query.before !== undefined;
 
     searchFolders: for (; folderIndex < paths.length; folderIndex++, upperUid = undefined) {
@@ -398,6 +420,15 @@ export abstract class ImapSearch extends ImapMessages {
                 ? 'dates'
                 : 'unfiltered';
             const searches = toImapSearches(normalizedQuery, gmailRaw, { datesFirst: byFetch === 'dates' });
+            // The server searches a query's other criteria anyway, so it may search the dates too where reading
+            // them is slow: in what is left of a large folder, or in a small one that once held far more mail, for
+            // which a server such as iCloud's can take seconds to send even one message's date.
+            const searchDates =
+              !gmailRaw &&
+              !readAllDates &&
+              readDatesIn !== folderIndex &&
+              !SLOW_DATE_SEARCH_HOST.test(this.options.credentials.imap.host);
+            const sparse = typeof mailbox?.uidNext === 'number' && mailbox.uidNext > SEARCH_WINDOW_MAX_UIDS;
             // A slow server-side search can outlast the caller's hard deadline, and a
             // server that sends nothing while it searches can outlast the connection.
             // A search in UID ranges stops at the soft deadline. A search of a whole
@@ -581,6 +612,12 @@ export abstract class ImapSearch extends ImapMessages {
                     minSpan,
                     maxSpan,
                     byFetch,
+                    // A folder this small is one search for the server.
+                    searchDates: !searchDates
+                      ? 'never'
+                      : sparse && mailbox.exists <= SEARCH_WINDOW_UIDS
+                        ? 'first'
+                        : 'later',
                   },
                   {
                     deadlineAt: softDeadlineAt,
@@ -596,6 +633,8 @@ export abstract class ImapSearch extends ImapMessages {
                   page?.signal,
                 );
                 span = windows.span;
+                if (windows.readDates === 'all') readAllDates = true;
+                if (windows.readDates === 'folder') readDatesIn = folderIndex;
                 if (windows.abandoned) {
                   // The smallest range had as long as any page gives it, so a next page would do no better.
                   if (windows.stuck && firstTried) throw searchTimeout();
@@ -611,17 +650,44 @@ export abstract class ImapSearch extends ImapMessages {
                 }
                 return;
               }
+              // Only a page that can stop waiting for its connection may ask, in case the server never answers.
+              const asksDates =
+                searches.length > 1 &&
+                answeredByFetch(searches[0]!, 'dates') &&
+                searchDates &&
+                sparse &&
+                searchClient !== undefined &&
+                softDeadlineAt !== undefined;
               let found: number[] | undefined;
               for (const search of searches) {
                 page?.signal?.throwIfAborted();
+                const asked = asksDates && found === undefined;
+                const started = Date.now();
+                const deadlineAt =
+                  asked && firstTried ? Math.max(softDeadlineAt, started + DATE_SEARCH_MIN_MS) : searchDeadlineAt;
                 const narrowedSearch = narrowed(search, found);
-                const matches = await searchStep(async () =>
-                  searchDeadlineAt === undefined
-                    ? matchingUids(client, narrowedSearch, byFetch)
-                    : searchUntil(client, narrowedSearch, searchDeadlineAt, byFetch),
-                );
+                const run = () =>
+                  searchStep(async () =>
+                    deadlineAt === undefined
+                      ? matchingUids(client, narrowedSearch, byFetch)
+                      : searchUntil(client, narrowedSearch, deadlineAt, byFetch),
+                  );
+                const askDates = () =>
+                  searchStep(() => searchDatesUntil(client, search, deadlineAt ?? softDeadlineAt!)).catch(
+                    (error: unknown) => {
+                      page?.signal?.throwIfAborted();
+                      readAllDates = true;
+                      // The page keeps what it has, and the next one reads this folder's dates.
+                      if (client.usable === false) return undefined;
+                      if (!(error instanceof SearchRefusedError)) throw error;
+                      return run();
+                    },
+                  );
+                const matches = await (asked ? askDates() : run());
+                if (asked && matches === undefined && firstTried) readAllDates = true;
+                else if (asked && Date.now() - started >= DATE_SEARCH_MIN_MS) readDatesIn = folderIndex;
                 if (matches === undefined) {
-                  nextCursor = { v: 3, hash, folder: folderIndex };
+                  nextCursor = upperUid === undefined ? { v: 3, hash, folder: folderIndex } : resumeAt(upperUid);
                   incompleteReason = 'time_limit';
                   return;
                 }
@@ -704,7 +770,11 @@ export abstract class ImapSearch extends ImapMessages {
     // An empty page would read as no matches, though the server never searched some of the mail.
     if (firstRefusal && !items.length && !nextCursor && !page?.pageToken) throw firstRefusal;
     const anySkipped = foldersSkipped > 0 || unreadable > 0 || cursor.skipped === true;
+    if (nextCursor && (readAllDates || nextCursor.folder === readDatesIn))
+      nextCursor = { ...nextCursor, readDates: readAllDates ? 'all' : 'folder' };
     if (nextCursor && anySkipped) nextCursor = { ...nextCursor, skipped: true, ...(noneOpened ? { noneOpened } : {}) };
+
+    if (nextCursor && incompleteReason && !items.length) diagnostics.push(searchIncomplete());
 
     const out: MessageSearchPage = {
       items,

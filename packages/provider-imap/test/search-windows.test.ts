@@ -18,6 +18,12 @@ interface Folder {
   msPerMessage?: number;
   /** How long it takes to read arrival dates, or never. */
   datesMs?: number;
+  /** How long it takes to read one message's arrival date. */
+  msPerDate?: number;
+  /** How long it takes to search arrival dates, or what it does instead. */
+  dateSearchMs?: number | 'refused' | 'dropped';
+  /** Whether it refuses to say which UID a message number has. */
+  refusesProbes?: boolean;
 }
 
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
@@ -34,8 +40,20 @@ function named(uids: number[], set: string): number[] {
 }
 
 /** A mail server that is slow by its distance, by what it reads, or both. */
-function server({ uids, dayOf = () => 0, has = () => true, latencyMs = 0, msPerMessage = 0, datesMs = 0 }: Folder) {
+function server({
+  uids,
+  dayOf = () => 0,
+  has = () => true,
+  latencyMs = 0,
+  msPerMessage = 0,
+  datesMs = 0,
+  msPerDate = 0,
+  dateSearchMs = 0,
+  refusesProbes = false,
+}: Folder) {
   const dates: string[] = [];
+  const dateSearches: string[] = [];
+  const probes: string[] = [];
   const searches: { uid: string; word: string; messages: number }[] = [];
   const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const client = {
@@ -46,18 +64,42 @@ function server({ uids, dayOf = () => 0, has = () => true, latencyMs = 0, msPerM
     async search(query: SearchObject) {
       const set = String(query.uid);
       const covered = named(uids, set);
+      if (query.text === undefined) {
+        dateSearches.push(set);
+        await after(latencyMs + (typeof dateSearchMs === 'string' ? 0 : dateSearchMs));
+        if (dateSearchMs === 'dropped') {
+          client.usable = false;
+          throw Object.assign(new Error('Connection not available'), { code: 'NoConnection' });
+        }
+        if (dateSearchMs === 'refused') return false;
+        const arrived = (uid: number) => START + dayOf(uid) * DAY;
+        return covered.filter(
+          (uid) =>
+            (query.since === undefined || arrived(uid) >= Number(query.since)) &&
+            (query.before === undefined || arrived(uid) < Number(query.before)),
+        );
+      }
       const word = String(query.text);
       searches.push({ uid: set, word, messages: covered.length });
       await after(latencyMs + covered.length * msPerMessage);
       return covered.filter((uid) => has(uid, word));
     },
+    async fetchOne(number: string) {
+      probes.push(number);
+      await after(latencyMs);
+      if (refusesProbes) return false;
+      return { uid: uids[Number(number) - 1], seq: Number(number) };
+    },
     async *fetch(set: string) {
       dates.push(set);
-      await after(latencyMs + datesMs);
-      for (const uid of named(uids, set)) yield { uid, internalDate: new Date(START + dayOf(uid) * DAY) };
+      const read = named(uids, set);
+      const first = read.length ? uids.indexOf(read[0]!) + 1 : 0;
+      await after(latencyMs + datesMs + read.length * msPerDate);
+      for (const [index, uid] of read.entries())
+        yield { uid, seq: first + index, internalDate: new Date(START + dayOf(uid) * DAY) };
     },
   };
-  return { client: client as unknown as ImapFlow, dates, searches };
+  return { client: client as unknown as ImapFlow, dates, dateSearches, searches };
 }
 
 interface Search {
@@ -66,11 +108,15 @@ interface Search {
   before?: number;
   span?: number;
   budgetMs?: number;
+  searchDates?: 'never' | 'later' | 'first';
 }
 
 /** Search every range of a folder, and return what the reader was given. */
-async function searchFolder(folder: Folder, { words, after, before, span = 500, budgetMs = 15_000 }: Search) {
-  const { client, dates, searches } = server(folder);
+async function searchFolder(
+  folder: Folder,
+  { words, after, before, span = 500, budgetMs = 15_000, searchDates = 'never' }: Search,
+) {
+  const { client, dates, dateSearches, searches } = server(folder);
   const limits = {
     ...(after === undefined ? {} : { since: new Date(START + after * DAY) }),
     ...(before === undefined ? {} : { before: new Date(START + before * DAY) }),
@@ -79,7 +125,14 @@ async function searchFolder(folder: Folder, { words, after, before, span = 500, 
   const pending = searchWindows(
     client,
     [...(Object.keys(limits).length ? [{ all: true, ...limits }] : []), ...words.map((text) => ({ ...limits, text }))],
-    { topUid: folder.uids.at(-1)!, openTop: true, minSpan: 50, maxSpan: SEARCH_WINDOW_MAX_UIDS, byFetch: 'dates' },
+    {
+      topUid: folder.uids.at(-1)!,
+      openTop: true,
+      minSpan: 50,
+      maxSpan: SEARCH_WINDOW_MAX_UIDS,
+      byFetch: 'dates',
+      searchDates,
+    },
     { deadlineAt: Date.now() + budgetMs, raceDeadline: true, firstRangeMs: SEARCH_FIRST_WINDOW_MS },
     async (uids) => {
       found.push(...uids);
@@ -89,7 +142,7 @@ async function searchFolder(folder: Folder, { words, after, before, span = 500, 
   );
   pending.catch(() => {});
   await vi.runAllTimersAsync();
-  return { result: await pending, found, dates, searches };
+  return { result: await pending, found, dates, dateSearches, searches };
 }
 
 beforeEach(() => {
@@ -282,5 +335,209 @@ describe('searchWindows when arrival dates never come', () => {
       { span: 50, stuck: false },
       { span: 50, stuck: true },
     ]);
+  });
+});
+
+describe('searchWindows in a folder with far more UIDs than messages', () => {
+  it('jumps a gap to the mail below it', async () => {
+    // UIDs 1,001 to 899,999 are gone.
+    const uids = [...range(1, 1_000), ...range(900_000, 900_999)];
+    const { result, found, dates } = await searchFolder(
+      { uids, dayOf: (uid) => (uid <= 1_000 ? 10 : 50), has: (uid) => uid === 400, latencyMs: 700 },
+      { words: ['invoice'], after: 5, before: 15 },
+    );
+
+    expect(found).toEqual([400]);
+    expect(result.timedOut).toBeUndefined();
+    expect(dates.length).toBeLessThan(5);
+  });
+
+  it('jumps a gap at the top of the folder', async () => {
+    // The newest mail, up to UID 900,000, was moved. The folder's last UID is still the highest it ever had.
+    const uids = [...range(1, 1_000), 900_000];
+    const { found, dates } = await searchFolder(
+      { uids, dayOf: (uid) => (uid <= 1_000 ? 10 : 50), has: (uid) => uid === 400, latencyMs: 700 },
+      { words: ['invoice'], after: 5, before: 15 },
+    );
+
+    expect(found).toEqual([400]);
+    expect(dates.length).toBeLessThan(4);
+  });
+
+  it('keeps its usual ranges when the server does not say what is below a gap', async () => {
+    const folder = { uids: range(1, 6_000).map((index) => index * 100), latencyMs: 300, refusesProbes: true };
+    const { result, dates } = await searchFolder(folder, { words: ['invoice'], after: 100 });
+
+    expect(result.timedOut).toBeUndefined();
+    expect(dates.length).toBeLessThan(25);
+  });
+
+  it('passes the UIDs of deleted mail in a few reads', async () => {
+    // One message in 100 is left of 600,000. Every read takes 700 ms.
+    const { result, found, dates } = await searchFolder(
+      { uids: range(1, 6_000).map((index) => index * 100), dayOf: (uid) => uid / 10_000, latencyMs: 700 },
+      { words: ['invoice'], after: 100 },
+    );
+
+    expect(found).toEqual([]);
+    expect(result.timedOut).toBeUndefined();
+    expect(dates.length).toBeLessThan(12);
+  });
+});
+
+describe('searchWindows in a folder with a gap above most of its messages', () => {
+  it('gets well into the mail below the gap within a short page', async () => {
+    const uids = [...range(1, 100_000), ...range(500_001, 501_000)];
+    const { result } = await searchFolder(
+      { uids, latencyMs: 100, msPerDate: 0.2 },
+      { words: ['invoice'], after: 100, budgetMs: 4_000 },
+    );
+
+    expect(result.upperUid).toBeLessThan(90_000);
+  });
+
+  it('keeps the usual ranges in a slow folder without gaps', async () => {
+    for (const msPerDate of [0.4, 0.75]) {
+      const { result } = await searchFolder(
+        { uids: range(1, 100_000), msPerDate },
+        { words: ['invoice'], after: 100, span: 2_000, budgetMs: 7_000 },
+      );
+      expect(result.abandoned).toBeUndefined();
+    }
+  });
+
+  it('reads no more dates at once below the gap than elsewhere', async () => {
+    // UIDs 100,001 to 500,000 are gone, and 100,000 messages are below them. A date takes 0.1 ms to read.
+    const uids = [...range(1, 100_000), ...range(500_001, 501_000)];
+    const { result, dates } = await searchFolder(
+      { uids, latencyMs: 100, msPerDate: 0.1 },
+      { words: ['invoice'], after: 100, budgetMs: 13_000 },
+    );
+
+    expect(result.abandoned).toBeUndefined();
+    const held = dates.map((set) => named(uids, set).length);
+    expect(Math.max(...held)).toBeLessThanOrEqual(32_000);
+  });
+});
+
+describe('searchWindows on a mail server that sends arrival dates slowly', () => {
+  // 100,000 messages, 1,000 a day. Reading every date takes 20 seconds.
+  const slowDates = {
+    uids: range(1, 100_000),
+    dayOf: (uid: number) => Math.floor((uid - 1) / 1_000),
+    has: (uid: number) => uid % 10_000 === 5_000,
+    latencyMs: 150,
+    msPerDate: 0.2,
+  };
+
+  it('has the server search the dates of the rest of the folder', async () => {
+    const { result, found, dateSearches, searches } = await searchFolder(slowDates, {
+      words: ['invoice'],
+      after: 20,
+      before: 30,
+      searchDates: 'later',
+    });
+
+    expect(found).toEqual([25_000]);
+    expect(result).toEqual({ span: expect.any(Number) });
+    expect(dateSearches).toEqual([expect.stringMatching(/^1:\d+$/)]);
+    // Only messages from those days are searched for the word.
+    expect(searches.reduce((total, { messages }) => total + messages, 0)).toBe(10_000);
+  });
+
+  it('finds the matches in the ranges it read before that search, and each match once', async () => {
+    const { result, found } = await searchFolder(slowDates, { words: ['invoice'], after: 0, searchDates: 'later' });
+
+    expect(result.timedOut).toBeUndefined();
+    expect(found).toEqual(range(0, 9).map((index) => 95_000 - index * 10_000));
+  });
+
+  it('keeps reading them when the server only lists dates', async () => {
+    const { result, dateSearches } = await searchFolder(slowDates, { words: ['invoice'], after: 100 });
+
+    expect(result.timedOut).toBe(true);
+    expect(dateSearches).toEqual([]);
+  });
+
+  it('has later pages read the dates when the server never answers that search', async () => {
+    const { result, dates } = await searchFolder(
+      { ...slowDates, dateSearchMs: 60_000 },
+      { words: ['invoice'], after: 100, searchDates: 'later' },
+    );
+
+    const lowestRead = Number(dates.at(-1)!.split(':')[0]);
+    expect(result).toEqual({ span: 500, upperUid: lowestRead - 1, abandoned: true, readDates: 'all' });
+  });
+
+  it('goes on reading them when the server refuses that search', async () => {
+    const { result, dates, dateSearches } = await searchFolder(
+      { ...slowDates, uids: range(1, 40_000), dateSearchMs: 'refused' },
+      { words: ['invoice'], after: 100, searchDates: 'later' },
+    );
+
+    expect(result).toEqual({ span: 500, readDates: 'all' });
+    expect(dateSearches).toHaveLength(1);
+    expect(dates.at(-1)).toMatch(/^1:/);
+  });
+
+  it('has later pages read the dates of a folder where that takes less time', async () => {
+    const { result, found } = await searchFolder(
+      { ...slowDates, uids: range(1, 30_000), dateSearchMs: 8_000 },
+      { words: ['invoice'], after: 20, before: 30, searchDates: 'later' },
+    );
+
+    expect(found).toEqual([25_000]);
+    expect(result).toEqual({ span: expect.any(Number), readDates: 'folder' });
+  });
+
+  it('lets a later page try again when that search started late', async () => {
+    const { result } = await searchFolder(
+      { ...slowDates, dateSearchMs: 7_000 },
+      { words: ['invoice'], after: 100, budgetMs: 7_500, searchDates: 'later' },
+    );
+
+    expect(result).toEqual({ span: 500, upperUid: expect.any(Number), abandoned: true, readDates: 'folder' });
+  });
+
+  it('ends the page when the server drops the connection during that search', async () => {
+    const { result, dates } = await searchFolder(
+      { ...slowDates, dateSearchMs: 'dropped' },
+      { words: ['invoice'], after: 100, searchDates: 'later' },
+    );
+
+    const lowestRead = Number(dates.at(-1)!.split(':')[0]);
+    expect(result).toEqual({ span: 500, upperUid: lowestRead - 1, abandoned: true, readDates: 'all' });
+  });
+
+  it('does not count the time of that search against the words after it', async () => {
+    const { result } = await searchFolder(
+      { ...slowDates, dateSearchMs: 13_000, msPerMessage: 100 },
+      { words: ['invoice'], after: 0, span: 50, searchDates: 'first' },
+    );
+
+    expect(result).toMatchObject({ abandoned: true, stuck: false });
+  });
+
+  it('may ask for it before reading any dates', async () => {
+    const { result, found, dates } = await searchFolder(slowDates, {
+      words: ['invoice'],
+      after: 20,
+      before: 30,
+      searchDates: 'first',
+    });
+
+    expect(found).toEqual([25_000]);
+    expect(result.abandoned).toBeUndefined();
+    expect(dates).toEqual([]);
+  });
+
+  it('does not ask for that search with little time left', async () => {
+    const { result, dateSearches } = await searchFolder(
+      { ...slowDates, dateSearchMs: 4_000 },
+      { words: ['invoice'], after: 100, budgetMs: 5_500, searchDates: 'later' },
+    );
+
+    expect(dateSearches).toEqual([]);
+    expect(result.timedOut).toBe(true);
   });
 });

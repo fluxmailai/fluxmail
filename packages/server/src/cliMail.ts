@@ -331,7 +331,8 @@ async function mailListing(
   const warnings: string[] = [];
   let pageToken = query.pageToken;
   const seenTokens = new Set<string>();
-  // Each page's diagnostics, such as a folder an IMAP page left out, without repeats of the query's own.
+  // Each page's diagnostics, such as a folder an IMAP page left out, without repeats of the query's own. A page that
+  // came back empty before the search was done says so, which the pages after it settle.
   const diagnostics = new Map<string, unknown>();
   let meta: Record<string, unknown> = { exhausted: false };
   for (;;) {
@@ -350,7 +351,9 @@ async function mailListing(
     warnings.push(...(page.warnings ?? []));
     meta = page.meta ?? {};
     if (Array.isArray(meta.diagnostics))
-      for (const item of meta.diagnostics) diagnostics.set(JSON.stringify(item), item);
+      for (const item of meta.diagnostics)
+        if ((item as { code?: unknown } | null)?.code !== 'search_incomplete')
+          diagnostics.set(JSON.stringify(item), item);
     const next = typeof meta.nextPageToken === 'string' ? meta.nextPageToken : undefined;
     if (!next || data.length >= maximum) {
       if (data.length >= maximum && next) meta = { ...meta, exhausted: false, nextPageToken: next };
