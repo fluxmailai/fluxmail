@@ -4,6 +4,10 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- [MCP / CLI / REST] Get to the end of a search that combines dates with other filters in an IMAP folder that has lost most of its mail, when the server is slow to search the rest. Since 0.37.3, every page of such a search could come back empty and offer another one ([#470](https://github.com/fluxmailai/fluxmail/pull/470))
+
 ## [0.37.3] - 2026-12-27
 
 ### Fixed
