@@ -353,7 +353,7 @@ export async function searchWindows(
   while (upper >= 1) {
     signal?.throwIfAborted();
     const started = Date.now();
-    const raceUntil = finished ? time.deadlineAt : Math.max(time.deadlineAt, started + time.firstRangeMs);
+    let raceUntil = finished ? time.deadlineAt : Math.max(time.deadlineAt, started + time.firstRangeMs);
     const ask = (search: SearchObject, onRow?: (seq: number) => void) =>
       searchStep(async () =>
         time.raceDeadline
@@ -362,8 +362,8 @@ export async function searchWindows(
       );
     let datesAsked = false;
     const abandoned = (asked: number, askedAt: number): SearchWindows => {
-      // After the first range, or once the server searched the dates, getting the dates may have used most of the time, which says nothing about how
-      // long the search takes.
+      // After the first range, or once the server searched the dates, getting the dates may have used most of the
+      // time, which says nothing about how long the search takes.
       const waited = Date.now() - (finished || datesAsked ? askedAt : started);
       // The first range of a page had as long as any range gets. When even the usual smallest range never
       // answered in that time, a search that can go smaller starts the next page at its own smallest.
@@ -465,6 +465,10 @@ export async function searchWindows(
     // long a full range takes.
     const full = covered >= span / 2;
     const searchStarted = Date.now();
+    // The server's search of the dates came out of the time of the page's first range. When the next page would ask for
+    // that search again, a range too slow for what's left would never shrink enough, or be given up on, and every page
+    // would come back empty. So it gets a first range's time of its own. A long search of the dates isn't repeated.
+    if (datesAsked && !readDates && !finished) raceUntil = Math.max(raceUntil, searchStarted + time.firstRangeMs);
     let slowest = 0;
     for (const search of criteria) {
       const asked = Date.now();

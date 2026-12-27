@@ -16,6 +16,8 @@ interface Folder {
   latencyMs?: number;
   /** How long it takes to search one message. */
   msPerMessage?: number;
+  /** How long it takes to search text, however many messages. */
+  textMs?: number;
   /** How long it takes to read arrival dates, or never. */
   datesMs?: number;
   /** How long it takes to read one message's arrival date. */
@@ -46,6 +48,7 @@ function server({
   has = () => true,
   latencyMs = 0,
   msPerMessage = 0,
+  textMs = 0,
   datesMs = 0,
   msPerDate = 0,
   dateSearchMs = 0,
@@ -81,7 +84,7 @@ function server({
       }
       const word = String(query.text);
       searches.push({ uid: set, word, messages: covered.length });
-      await after(latencyMs + covered.length * msPerMessage);
+      await after(latencyMs + textMs + covered.length * msPerMessage);
       return covered.filter((uid) => has(uid, word));
     },
     async fetchOne(number: string) {
@@ -109,12 +112,14 @@ interface Search {
   span?: number;
   budgetMs?: number;
   searchDates?: 'never' | 'later' | 'first';
+  /** The highest UID left to search, when a page before it searched the rest. */
+  upperUid?: number;
 }
 
 /** Search every range of a folder, and return what the reader was given. */
 async function searchFolder(
   folder: Folder,
-  { words, after, before, span = 500, budgetMs = 15_000, searchDates = 'never' }: Search,
+  { words, after, before, span = 500, budgetMs = 15_000, searchDates = 'never', upperUid }: Search,
 ) {
   const { client, dates, dateSearches, searches } = server(folder);
   const limits = {
@@ -122,12 +127,14 @@ async function searchFolder(
     ...(before === undefined ? {} : { before: new Date(START + before * DAY) }),
   };
   const found: number[] = [];
+  const started = Date.now();
+  let tookMs = 0;
   const pending = searchWindows(
     client,
     [...(Object.keys(limits).length ? [{ all: true, ...limits }] : []), ...words.map((text) => ({ ...limits, text }))],
     {
-      topUid: folder.uids.at(-1)!,
-      openTop: true,
+      topUid: upperUid ?? folder.uids.at(-1)!,
+      openTop: upperUid === undefined,
       minSpan: 50,
       maxSpan: SEARCH_WINDOW_MAX_UIDS,
       byFetch: 'dates',
@@ -140,9 +147,28 @@ async function searchFolder(
     },
     span,
   );
-  pending.catch(() => {});
+  pending.finally(() => (tookMs = Date.now() - started)).catch(() => {});
   await vi.runAllTimersAsync();
-  return { result: await pending, found, dates, dateSearches, searches };
+  return { result: await pending, tookMs, found, dates, dateSearches, searches };
+}
+
+/** Search a folder as a client that reads every page does, for up to 60 pages. */
+async function searchPages(folder: Folder, search: Search) {
+  const found: number[] = [];
+  let next = search;
+  for (let pages = 1; pages <= 60; pages += 1) {
+    const { result, found: onPage } = await searchFolder(folder, next);
+    found.push(...onPage);
+    if (result.stuck) return { found, pages, end: 'stuck' };
+    if (!result.abandoned && !result.timedOut) return { found, pages, end: 'done' };
+    next = {
+      ...search,
+      span: result.span,
+      upperUid: result.upperUid,
+      searchDates: result.readDates ? 'never' : next.searchDates,
+    };
+  }
+  return { found, pages: 60, end: 'more' };
 }
 
 beforeEach(() => {
@@ -518,6 +544,20 @@ describe('searchWindows on a mail server that sends arrival dates slowly', () =>
     expect(result).toMatchObject({ abandoned: true, stuck: false });
   });
 
+  it.each([
+    { name: 'answered it quickly', dateSearchMs: 4_000, ms: 14_150 },
+    { name: 'took long to answer it', dateSearchMs: 6_000, ms: 13_500 },
+    { name: 'refused it', dateSearchMs: 'refused' as const, ms: 13_500 },
+  ])('gives the words a first range of their own only when the server $name', async ({ dateSearchMs, ms }) => {
+    const { result, tookMs } = await searchFolder(
+      { ...slowDates, uids: range(1, 1_000), dateSearchMs, textMs: 60_000 },
+      { words: ['invoice'], after: 0, budgetMs: 13_500, searchDates: 'first' },
+    );
+
+    expect(result.abandoned).toBe(true);
+    expect(tookMs).toBe(ms);
+  });
+
   it('may ask for it before reading any dates', async () => {
     const { result, found, dates } = await searchFolder(slowDates, {
       words: ['invoice'],
@@ -540,4 +580,28 @@ describe('searchWindows on a mail server that sends arrival dates slowly', () =>
     expect(dateSearches).toEqual([]);
     expect(result.timedOut).toBe(true);
   });
+
+  // 1,000 messages left in a folder that has used 100,000 UIDs, whose dates the server searches first. The connection
+  // and that search leave less than a page's first range gets.
+  const spread = { uids: range(1, 1_000).map((index) => index * 100), has: (uid: number) => uid === 5_000 };
+  const recent = { uids: range(99_001, 100_000), has: (uid: number) => uid === 99_050 };
+
+  it.each([
+    { name: 'text slowly', ...spread, msPerMessage: 150, dateSearchMs: 4_500, end: 'done', most: 25 },
+    { name: 'recent text slowly', ...recent, msPerMessage: 190, dateSearchMs: 4_500, end: 'done', most: 25 },
+    { name: 'any text slowly', ...recent, textMs: 6_000, dateSearchMs: 4_500, budgetMs: 10_000, end: 'done', most: 10 },
+    { name: 'text too slowly', ...recent, msPerMessage: 400, dateSearchMs: 4_500, end: 'stuck', most: 5 },
+  ])(
+    'gets further on later pages when the server searches $name',
+    async ({ end, most, budgetMs = 13_500, ...folder }) => {
+      const result = await searchPages(
+        { ...folder, datesMs: 3_000 },
+        { words: ['invoice'], after: 0, budgetMs, searchDates: 'first' },
+      );
+
+      expect(result.end).toBe(end);
+      expect(result.pages).toBeLessThanOrEqual(most);
+      expect(result.found).toEqual(end === 'done' ? folder.uids.filter(folder.has) : []);
+    },
+  );
 });
