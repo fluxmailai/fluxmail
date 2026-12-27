@@ -40,9 +40,10 @@ export class SearchRefusedError extends EmailError {}
 
 /**
  * The UIDs a SEARCH matches in the open folder. ImapFlow resolves false when the server answers NO or BAD, which
- * must not read as no matches, and gives the reply's status and code only in its 'response' event.
+ * must not read as no matches, and gives the reply's status and code only in its 'response' event. With strict, a
+ * reply that can't be read in full counts as a refusal too. ImapFlow leaves out what it can't read otherwise.
  */
-export async function searchUids(client: ImapFlow, search: SearchObject): Promise<number[]> {
+export async function searchUids(client: ImapFlow, search: SearchObject, strict = false): Promise<number[]> {
   let status = 'NO';
   let code: string | undefined;
   const onResponse = (reply: { response: string; code?: string }) => {
@@ -52,7 +53,19 @@ export async function searchUids(client: ImapFlow, search: SearchObject): Promis
   client.on('response', onResponse);
   let found: number[] | false | undefined;
   try {
-    found = await client.search(search, { uid: true });
+    found = await client.search(search, { uid: true, ...(strict ? { strict } : {}) });
+  } catch (error) {
+    if (!strict || (error as { code?: unknown } | null)?.code !== 'InvalidSearchResponse') throw error;
+    throw new SearchRefusedError(
+      'provider_unavailable',
+      'The mail server sent an invalid reply to the search',
+      undefined,
+      {
+        provider: 'imap',
+        phase: 'search',
+        reason: 'invalid_response',
+      },
+    );
   } finally {
     // A connection may be lent again and run many more searches.
     client.off('response', onResponse);
@@ -150,8 +163,21 @@ export async function searchUntil(
   search: SearchObject,
   deadlineAt: number,
   byFetch: FetchAnswers = 'none',
+  onRow?: (seq: number) => void,
 ): Promise<number[] | undefined> {
-  return untilDeadline(client, matchingUids(client, search, byFetch), deadlineAt);
+  return untilDeadline(client, matchingUids(client, search, byFetch, onRow), deadlineAt);
+}
+
+/**
+ * The UIDs that a search of nothing but dates matches, asked of the server, or undefined when it is still running at
+ * the deadline. Its answer can settle a whole folder, so one that can't be read in full counts as refused.
+ */
+export async function searchDatesUntil(
+  client: ImapFlow,
+  search: SearchObject,
+  deadlineAt: number,
+): Promise<number[] | undefined> {
+  return untilDeadline(client, searchUids(client, search, true), deadlineAt);
 }
 
 /** UIDs in a folder's first search range, and the limits on later ranges. */
@@ -167,6 +193,15 @@ export const SEARCH_WINDOW_MIN_UIDS = 250;
  */
 export const SEARCH_WINDOW_TEXT_MIN_UIDS = 50;
 export const SEARCH_WINDOW_MAX_UIDS = 32_000;
+/**
+ * How long a page reads a folder's arrival dates before it may ask the server to search the rest of them, and the
+ * least time that search has to be given. A server that doesn't answer in SEARCH_FIRST_WINDOW_MS has its dates read
+ * on the pages after.
+ */
+const DATE_SEARCH_AFTER_MS = 1_000;
+export const DATE_SEARCH_MIN_MS = 5_000;
+/** A range of dates with fewer messages than this for each UID is mostly gaps, which are worth a command to skip. */
+const DATE_GAP_ROWS_PER_UID = 0.25;
 /**
  * How long one command should take at most, and all of a range's commands
  * together. A text query sends a command for each word, so on a server that is
@@ -191,6 +226,8 @@ const SEARCH_WINDOW_TIME_SHARE = 0.75;
  */
 const SEARCH_NARROW_RANGES = 200;
 
+export type ReadDates = 'folder' | 'all';
+
 interface SearchWindows {
   /** UIDs the next range should cover. */
   span: number;
@@ -201,6 +238,11 @@ interface SearchWindows {
   abandoned?: boolean;
   /** The abandoned range was the first, at the smallest size. */
   stuck?: boolean;
+  /**
+   * Where later pages read dates instead of having the server search them: in this folder, when that search took
+   * long, or in every folder, when the server refused it or never answered.
+   */
+  readDates?: ReadDates;
 }
 
 /**
@@ -222,11 +264,24 @@ interface SearchWindows {
  * in ranges of their own, which grow at their own pace. The other criteria are
  * then searched only among the messages with matching dates, so a stretch of
  * the folder outside the dates costs a few reads however long it is.
+ *
+ * A server that sends dates slowly, such as iCloud's, can still need minutes to
+ * send a large folder's. Unless searchDates is 'never', once reading has taken
+ * a while and most of the folder is left, the server searches the dates of the
+ * rest in one command.
  */
 export async function searchWindows(
   client: ImapFlow,
   searches: SearchObject[],
-  folder: { topUid: number; openTop: boolean; minSpan: number; maxSpan: number; byFetch: FetchAnswers },
+  folder: {
+    topUid: number;
+    openTop: boolean;
+    minSpan: number;
+    maxSpan: number;
+    byFetch: FetchAnswers;
+    /** Whether the server may search dates: never, once reading them proves slow, or before reading any. */
+    searchDates: 'never' | 'later' | 'first';
+  },
   time: { deadlineAt: number; raceDeadline: boolean; firstRangeMs: number },
   read: (uids: number[], span: number, nextUpper: number) => Promise<boolean>,
   firstSpan: number,
@@ -251,12 +306,45 @@ export async function searchWindows(
     const fits = Math.floor(((time.deadlineAt - Date.now()) * SEARCH_WINDOW_TIME_SHARE) / msPerUid);
     return fits < floorOf(next) ? undefined : Math.min(next, fits);
   };
+  // The UID to read dates down to so that the next read holds as many messages as the usual range has UIDs, once most
+  // UIDs of the last one had no message. Reads of mostly empty ranges say little about how long messages take, so it
+  // holds no more than four times the most read at once. 0 when the server doesn't say, and undefined when it took
+  // too long to.
+  const belowGap = async (): Promise<number | undefined> => {
+    if (!dateRows || dateRows.perUid >= DATE_GAP_ROWS_PER_UID) return 0;
+    const rows = Math.min(dateSpan, SEARCH_WINDOW_MAX_GROWTH * Math.max(dateRows.most, SEARCH_WINDOW_TEXT_UIDS));
+    let uid: number | undefined = 1;
+    if (dateRows.left > rows) {
+      if (!probes) return 0;
+      const asked = client
+        .fetchOne(String(dateRows.left - rows + 1), { uid: true })
+        .then((message) => (message ? message.uid : 0))
+        .catch(() => 0);
+      uid = await (time.raceDeadline ? untilDeadline(client, asked, time.deadlineAt) : asked);
+    }
+    if (uid) dateSpan = rows;
+    else probes = false;
+    return uid;
+  };
   const dates = searches.length > 1 && answeredByFetch(searches[0]!, folder.byFetch) ? searches[0] : undefined;
   const criteria = dates ? searches.slice(1) : searches;
   let span = firstSpan;
   let msPerUid = 0;
   let dateSpan = firstSpan;
   let dateMsPerUid = 0;
+  let dateReadMs = 0;
+  // How many messages are below the lowest one whose date was read, from its message number, the most in one read,
+  // and how many the last read had for each UID. A folder can have far more UIDs than messages, since those of deleted or moved mail
+  // aren't used again, so UIDs alone don't say how much is left.
+  let dateRows: { left: number; most: number; perUid: number } | undefined =
+    folder.openTop && client.mailbox ? { left: client.mailbox.exists, most: 0, perUid: 1 } : undefined;
+  let probes = true;
+  let noneDated = false;
+  /** About how long it takes to read the dates that are left. */
+  const dateReadMsLeft = () => dateMsPerUid * Math.min(upper, dateRows?.left ?? upper);
+  let searchDates = folder.searchDates !== 'never' && time.raceDeadline;
+  let readDates: ReadDates | undefined;
+  const ended = (windows: SearchWindows): SearchWindows => (readDates ? { ...windows, readDates } : windows);
   // The messages with matching dates that are left to search, newest first, down to the lowest UID whose date was read.
   let dated: { uids: number[]; lower: number } | undefined;
   let upper = folder.topUid;
@@ -266,16 +354,17 @@ export async function searchWindows(
     signal?.throwIfAborted();
     const started = Date.now();
     const raceUntil = finished ? time.deadlineAt : Math.max(time.deadlineAt, started + time.firstRangeMs);
-    const ask = (search: SearchObject) =>
+    const ask = (search: SearchObject, onRow?: (seq: number) => void) =>
       searchStep(async () =>
         time.raceDeadline
-          ? searchUntil(client, search, raceUntil, folder.byFetch)
-          : matchingUids(client, search, folder.byFetch),
+          ? searchUntil(client, search, raceUntil, folder.byFetch, onRow)
+          : matchingUids(client, search, folder.byFetch, onRow),
       );
+    let datesAsked = false;
     const abandoned = (asked: number, askedAt: number): SearchWindows => {
-      // After the first range, reading the dates may have used most of the time, which says nothing about how
+      // After the first range, or once the server searched the dates, getting the dates may have used most of the time, which says nothing about how
       // long the search takes.
-      const waited = Date.now() - (finished ? askedAt : started);
+      const waited = Date.now() - (finished || datesAsked ? askedAt : started);
       // The first range of a page had as long as any range gets. When even the usual smallest range never
       // answered in that time, a search that can go smaller starts the next page at its own smallest.
       const hadFullTime = !finished && time.firstRangeMs > 0 && waited >= time.firstRangeMs;
@@ -283,13 +372,13 @@ export async function searchWindows(
         hadFullTime && asked <= SEARCH_WINDOW_MIN_UIDS
           ? folder.minSpan
           : Math.max(floorOf(asked), Math.floor(asked / 4));
-      return {
+      return ended({
         // A range cut off as it started says nothing about the server's pace.
         span: waited >= SEARCH_WINDOW_TARGET_MS ? Math.min(span, next) : span,
         ...(open ? {} : { upperUid: upper }),
         abandoned: true,
         stuck: hadFullTime && asked <= folder.minSpan,
-      };
+      });
     };
     // A range ending in * always includes the folder's last message, even one below the range.
     const from = (lower: number, uids: number[]) => (open ? uids.filter((uid) => uid >= lower) : uids);
@@ -297,16 +386,59 @@ export async function searchWindows(
     let lower = Math.max(1, upper - span + 1);
     let matches: number[] | undefined;
     if (dates) {
+      if (
+        !dated &&
+        searchDates &&
+        (folder.searchDates === 'first' ||
+          (dateReadMs >= DATE_SEARCH_AFTER_MS && dateReadMsLeft() > SEARCH_WINDOW_TARGET_MS)) &&
+        time.deadlineAt - started >= DATE_SEARCH_MIN_MS
+      ) {
+        searchDates = false;
+        datesAsked = true;
+        try {
+          const rest = { ...dates, uid: `1:${open ? '*' : upper}` };
+          const answer = await searchStep(() => searchDatesUntil(client, rest, time.deadlineAt));
+          const took = Date.now() - started;
+          if (answer === undefined) {
+            // A search cut off sooner than a page's first range may only have started late, so other folders try it.
+            readDates = took >= SEARCH_FIRST_WINDOW_MS ? 'all' : 'folder';
+            return ended({ span, ...(open ? {} : { upperUid: upper }), abandoned: true });
+          }
+          // Asking again on later pages only pays when reading takes longer.
+          if (took >= DATE_SEARCH_MIN_MS && took > dateReadMsLeft()) readDates = 'folder';
+          dated = { uids: answer.sort((a, b) => b - a), lower: 1 };
+        } catch (error) {
+          signal?.throwIfAborted();
+          readDates = 'all';
+          // The page keeps what it has, and the next one goes on without that search.
+          if (client.usable === false) return ended({ span, ...(open ? {} : { upperUid: upper }), abandoned: true });
+          if (!(error instanceof SearchRefusedError)) throw error;
+        }
+      }
       if (!dated) {
         const fits = finished ? fitted(dateSpan, dateMsPerUid) : dateSpan;
-        if (fits === undefined) return { span, upperUid: upper, timedOut: true };
+        if (fits === undefined) return ended({ span, upperUid: upper, timedOut: true });
         dateSpan = fits;
-        const dateLower = Math.max(1, upper - dateSpan + 1);
-        const answer = await ask({ ...dates, uid: `${dateLower}:${open ? '*' : upper}` });
+        const lowest = noneDated ? await belowGap() : 0;
+        if (lowest === undefined) return abandoned(dateSpan, started);
+        const dateLower = Math.max(1, Math.min(upper - dateSpan + 1, lowest || upper));
+        const readStarted = Date.now();
+        let count = 0;
+        let first = Infinity;
+        const answer = await ask({ ...dates, uid: `${dateLower}:${open ? '*' : upper}` }, (seq) => {
+          count += 1;
+          if (seq > 0) first = Math.min(first, seq);
+        });
         if (answer === undefined) return abandoned(dateSpan, started);
         dated = { uids: from(dateLower, answer).sort((a, b) => b - a), lower: dateLower };
-        const took = Date.now() - started;
+        noneDated = !dated.uids.length;
+        const took = Date.now() - readStarted;
+        const perUid = count / (upper - dateLower + 1);
+        if (first < Infinity) dateRows = { left: first - 1, most: Math.max(count, dateRows?.most ?? 0), perUid };
+        else if (dateRows) dateRows.perUid = perUid;
+        // A read below a gap covers more UIDs than dateSpan, but no more messages.
         dateMsPerUid = took / dateSpan;
+        dateReadMs += took;
         dateSpan = resized(dateSpan, { slowest: took, took, expected: took, full: true });
       }
       if (!dated.uids.length) {
@@ -314,11 +446,11 @@ export async function searchWindows(
         upper = dated.lower - 1;
         open = false;
         dated = undefined;
-        if (upper >= 1 && Date.now() >= time.deadlineAt) return { span, upperUid: upper, timedOut: true };
+        if (upper >= 1 && Date.now() >= time.deadlineAt) return ended({ span, upperUid: upper, timedOut: true });
         continue;
       }
       const fits = fitted(span, msPerUid);
-      if (fits === undefined) return { span, upperUid: upper, timedOut: true };
+      if (fits === undefined) return ended({ span, upperUid: upper, timedOut: true });
       span = fits;
       matches = datedRange(dated.uids, span);
       upper = matches[0]!;
@@ -364,13 +496,13 @@ export async function searchWindows(
           upper,
         )
       : false;
-    if (done) return { span };
+    if (done) return ended({ span });
     if (upper < 1) break;
     const fits = Date.now() >= time.deadlineAt ? undefined : fitted(span, msPerUid);
-    if (fits === undefined) return { span, upperUid: upper, timedOut: true };
+    if (fits === undefined) return ended({ span, upperUid: upper, timedOut: true });
     span = fits;
   }
-  return { span };
+  return ended({ span });
 }
 
 /**
@@ -396,7 +528,12 @@ export function answeredByFetch(search: SearchObject, byFetch: FetchAnswers): bo
  * does. Others, such as Yahoo's and AOL's, take as long to search a few hundred messages of a large folder as
  * the whole folder, while reading arrival dates takes a fraction of a second.
  */
-export async function matchingUids(client: ImapFlow, search: SearchObject, byFetch: FetchAnswers): Promise<number[]> {
+export async function matchingUids(
+  client: ImapFlow,
+  search: SearchObject,
+  byFetch: FetchAnswers,
+  onRow?: (seq: number) => void,
+): Promise<number[]> {
   if (!answeredByFetch(search, byFetch)) return searchUids(client, search);
   // Some servers refuse a message-number range in an empty folder. The caller refreshed the count.
   if (typeof search.uid !== 'string' && client.mailbox && client.mailbox.exists === 0) return [];
@@ -412,6 +549,7 @@ export async function matchingUids(client: ImapFlow, search: SearchObject, byFet
   const uids = new Set<number>();
   for await (const message of messages) {
     if (!Number.isSafeInteger(message.uid) || message.uid <= 0 || !inSet(message.uid)) continue;
+    onRow?.(message.seq);
     // The dates are a day wider than the query's, and each listed message is checked against its exact
     // range. A response without the arrival date asked for is another client's flag change.
     if (dated) {

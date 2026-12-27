@@ -285,7 +285,10 @@ describe('A folder that cannot be opened', () => {
         const first = await test.provider.listMessages({ folder: 'all' });
         expect(first.items).toEqual([]);
         expect(first.incompleteReason).toBe('scan_limit');
-        expect(first.diagnostics).toHaveLength(10);
+        expect(first.diagnostics?.map(({ code }) => code)).toEqual([
+          ...Array.from({ length: 10 }, () => 'folder_unavailable'),
+          'search_incomplete',
+        ]);
         await expect(
           test.provider.listMessages({ folder: 'all' }, { pageToken: first.nextPageToken }),
         ).rejects.toMatchObject({

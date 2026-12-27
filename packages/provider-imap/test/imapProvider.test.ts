@@ -1312,6 +1312,7 @@ describe('ImapProvider connection and pagination state', () => {
     listedFolders = [folder('INBOX'), folder('Sent')],
     store: ImapStateStore = new MemoryStore(),
     size: { uidNext: number; exists: number } | Record<string, never> = {},
+    credentials = testCredentials(),
   ) {
     let selected = 'INBOX';
     let uids = initialUids;
@@ -1389,7 +1390,7 @@ describe('ImapProvider connection and pagination state', () => {
       provider: new ImapProvider({
         accountId: 'a1',
         email: 'me@example.com',
-        credentials: testCredentials(),
+        credentials,
         store,
         imapFactory: () => fake as unknown as ImapFlow,
       }),
@@ -2817,6 +2818,251 @@ describe('ImapProvider connection and pagination state', () => {
     expect(cursor).toMatchObject({ upperUid: 8_000 });
   });
 
+  describe('with dates and other criteria', () => {
+    const query = { folder: 'INBOX', from: 'billing@example.com', after: '2025-12-01' };
+    const yahoo = testCredentials();
+    yahoo.imap.host = 'imap.mail.yahoo.com';
+
+    it('has the server search the dates of a small folder that held far more mail before', async () => {
+      const { provider, search, readUids } = paginationProvider([486_142, 484_670], [folder('INBOX')], undefined, {
+        uidNext: 486_143,
+        exists: 2,
+      });
+
+      const page = await provider.listMessages(query, {
+        signal: new AbortController().signal,
+        softDeadlineAt: Date.now() + 15_000,
+      });
+
+      expect(page.items.map((message) => message.subject)).toEqual(['INBOX-486142', 'INBOX-484670']);
+      expect(page.exhausted).toBe(true);
+      expect(readUids).not.toHaveBeenCalled();
+      expect(search.mock.calls.map(([criteria]) => criteria)).toEqual([
+        { all: true, since: new Date('2025-11-30T00:00:00Z') },
+        expect.objectContaining({ from: 'billing@example.com', uid: '484670,486142' }),
+      ]);
+    });
+
+    it("reads that folder's dates on Yahoo's servers, and those of other small folders", async () => {
+      for (const [uidNext, credentials] of [
+        [486_143, yahoo],
+        [3, testCredentials()],
+      ] as const) {
+        const { provider, search, readUids } = paginationProvider(
+          [uidNext - 1, uidNext - 2],
+          [folder('INBOX')],
+          undefined,
+          { uidNext, exists: 2 },
+          credentials,
+        );
+
+        const page = await provider.listMessages(query, {
+          signal: new AbortController().signal,
+          softDeadlineAt: Date.now() + 15_000,
+        });
+
+        expect(page.items).toHaveLength(2);
+        expect(readUids).toHaveBeenCalledTimes(1);
+        expect(search).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it("reads that folder's dates on the next page when the server never answers that search", async () => {
+      const { provider, search, readUids } = paginationProvider([486_142, 484_670], [folder('INBOX')], undefined, {
+        uidNext: 486_143,
+        exists: 2,
+      });
+      search.mockImplementationOnce(() => new Promise<number[]>(() => {}));
+      vi.useFakeTimers();
+      try {
+        const read = async (pageToken?: string) => {
+          const page = provider.listMessages(query, {
+            signal: new AbortController().signal,
+            softDeadlineAt: Date.now() + 15_000,
+            pageToken,
+          });
+          await vi.advanceTimersByTimeAsync(15_000);
+          return page;
+        };
+
+        const first = await read();
+        expect(first).toMatchObject({ items: [], incompleteReason: 'time_limit' });
+
+        const second = await read(first.nextPageToken);
+        expect(second.items).toHaveLength(2);
+        expect(second.exhausted).toBe(true);
+        expect(readUids).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('goes on from the same message when that search runs out of time on a later page', async () => {
+      const { provider, search } = paginationProvider([486_142, 486_141, 484_670], [folder('INBOX')], undefined, {
+        uidNext: 486_143,
+        exists: 3,
+      });
+      vi.useFakeTimers();
+      try {
+        const read = async (pageToken?: string) => {
+          const page = provider.listMessages(query, {
+            signal: new AbortController().signal,
+            softDeadlineAt: Date.now() + 15_000,
+            pageSize: 1,
+            pageToken,
+          });
+          await vi.advanceTimersByTimeAsync(15_000);
+          return page;
+        };
+        const subjects: unknown[] = [];
+        let page = await read();
+        search.mockImplementationOnce(() => new Promise<number[]>(() => {}));
+        for (;;) {
+          subjects.push(...page.items.map((message) => message.subject));
+          if (!page.nextPageToken) break;
+          page = await read(page.nextPageToken);
+        }
+
+        expect(subjects).toEqual(['INBOX-486142', 'INBOX-486141', 'INBOX-484670']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reads that folder's dates when the server refuses to search them or its reply is invalid", async () => {
+      const invalid = Object.assign(new Error('Invalid search response'), { code: 'InvalidSearchResponse' });
+      for (const answer of [() => Promise.resolve(false), () => Promise.reject(invalid)]) {
+        const { provider, search, readUids } = paginationProvider([486_142, 484_670], [folder('INBOX')], undefined, {
+          uidNext: 486_143,
+          exists: 2,
+        });
+        search.mockImplementationOnce(answer as never);
+
+        const page = await provider.listMessages(query, {
+          signal: new AbortController().signal,
+          softDeadlineAt: Date.now() + 15_000,
+        });
+
+        expect(page.items).toHaveLength(2);
+        expect(page.exhausted).toBe(true);
+        expect(readUids).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it("reads that folder's dates on the next page when the server drops the connection", async () => {
+      const { provider, fake, search } = paginationProvider([486_142, 484_670], [folder('INBOX')], undefined, {
+        uidNext: 486_143,
+        exists: 2,
+      });
+      search.mockImplementationOnce(async () => {
+        fake.usable = false;
+        throw Object.assign(new Error('Connection not available'), { code: 'NoConnection' });
+      });
+      const read = (pageToken?: string) =>
+        provider.listMessages(query, {
+          signal: new AbortController().signal,
+          softDeadlineAt: Date.now() + 15_000,
+          pageToken,
+        });
+
+      const first = await read();
+      expect(first).toMatchObject({ items: [], incompleteReason: 'time_limit' });
+      fake.usable = true;
+      const second = await read(first.nextPageToken);
+      expect(second.items).toHaveLength(2);
+      expect(search).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits past the soft deadline for the first word of a search without dates, as before', async () => {
+      const { provider, search } = paginationProvider([486_142, 484_670], [folder('INBOX')], undefined, {
+        uidNext: 486_143,
+        exists: 2,
+      });
+      vi.useFakeTimers();
+      try {
+        search.mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 18_000));
+          return [486_142];
+        });
+        const pending = provider.listMessages(
+          { folder: 'INBOX', text: 'quarterly report' },
+          { signal: new AbortController().signal, softDeadlineAt: Date.now() + 15_000 },
+        );
+        await vi.advanceTimersByTimeAsync(20_000);
+
+        expect((await pending).items).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('asks a server that never answers a search for dates only once', async () => {
+      const { provider, search, readUids } = paginationProvider([90_000], [folder('INBOX')], undefined, {
+        uidNext: 100_001,
+        exists: 100_000,
+      });
+      vi.useFakeTimers();
+      try {
+        readUids.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1_100));
+          return [];
+        });
+        search.mockImplementation(() => new Promise<number[]>(() => {}));
+        const read = async (pageToken?: string) => {
+          const page = provider.listMessages(query, {
+            signal: new AbortController().signal,
+            softDeadlineAt: Date.now() + 15_000,
+            pageToken,
+          });
+          await vi.advanceTimersByTimeAsync(20_000);
+          return page;
+        };
+
+        const first = await read();
+        expect(first).toMatchObject({ items: [], incompleteReason: 'time_limit' });
+        expect(search).toHaveBeenCalledTimes(1);
+        // The connection is still busy with that search.
+        const readBefore = readUids.mock.calls.length;
+
+        let next = first;
+        for (let page = 0; next.nextPageToken && page < 10; page++) next = await read(next.nextPageToken);
+
+        expect(next).toMatchObject({ items: [], exhausted: true });
+        expect(readUids.mock.calls.length).toBeGreaterThan(readBefore);
+        expect(search).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("never asks Yahoo's servers to search the dates of a large folder", async () => {
+      const { provider, search, readUids } = paginationProvider(
+        [90_000],
+        [folder('INBOX')],
+        undefined,
+        { uidNext: 100_001, exists: 100_000 },
+        yahoo,
+      );
+      vi.useFakeTimers();
+      try {
+        readUids.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1_100));
+          return [];
+        });
+        const page = provider.listMessages(query, {
+          signal: new AbortController().signal,
+          softDeadlineAt: Date.now() + 15_000,
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+
+        expect((await page).items).toEqual([]);
+        expect(search).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('searches a smaller range after one that never answered, then reports a search timeout', async () => {
     const { provider, search } = paginationProvider([9_800], [folder('INBOX')], undefined, {
       uidNext: 10_001,
@@ -2834,7 +3080,20 @@ describe('ImapProvider connection and pagination state', () => {
       const first = page();
       await vi.advanceTimersByTimeAsync(15_000);
       const { nextPageToken, ...rest } = await first;
-      expect(rest).toEqual({ items: [], exhausted: false, incomplete: true, incompleteReason: 'time_limit' });
+      expect(rest).toEqual({
+        items: [],
+        exhausted: false,
+        incomplete: true,
+        incompleteReason: 'time_limit',
+        // Nothing found yet must not read as nothing there.
+        diagnostics: [
+          {
+            code: 'search_incomplete',
+            severity: 'warning',
+            message: expect.stringContaining('there may still be matches'),
+          },
+        ],
+      });
 
       const second = page(nextPageToken);
       await vi.advanceTimersByTimeAsync(15_000);

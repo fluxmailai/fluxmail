@@ -7,6 +7,9 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 ### Fixed
 
 - [MCP / CLI / REST] Stop retrying a scheduled message that keeps failing 24 hours after its scheduled time, and mark it `failed`. It was retried with no limit, so an old message could go out weeks later. Its `lastError` says that it wasn't sent and why ([#467](https://github.com/fluxmailai/fluxmail/pull/467))
+- [MCP / CLI / REST] Finish more searches that combine dates with a sender, subject, text or other filter on IMAP servers that send arrival dates slowly, such as iCloud's. Fluxmail read the date of every message in a folder, which can take minutes, and the page often ran out of time with nothing on it. The server now searches the dates of what's left of the folder, except on Yahoo Mail and AOL Mail, where that takes longer
+- [MCP / CLI / REST] Search an IMAP folder in fewer steps when most of its mail has been deleted or moved and the search combines dates with other filters
+- [MCP / CLI / REST] Add a `search_incomplete` warning to an empty IMAP list or search page that has more mail to check, so an agent doesn't take it for a search that found nothing
 
 ## [0.37.2] - 2026-12-26
 

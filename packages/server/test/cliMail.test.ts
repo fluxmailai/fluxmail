@@ -207,6 +207,18 @@ describe('CLI email commands', () => {
     });
   });
 
+  it('drops the warning of an empty page once it has read the pages after it', async () => {
+    const empty = { code: 'search_incomplete', severity: 'warning', message: 'This page is empty.' };
+    setupRemote((request) =>
+      request.url.searchParams.has('pageToken')
+        ? envelope([{ id: 'm1' }], { meta: { exhausted: true } })
+        : envelope([], { meta: { nextPageToken: 'next-1', exhausted: false, diagnostics: [empty] } }),
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await run(['emails', 'list', '--all']);
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual({ data: [{ id: 'm1' }], meta: { exhausted: true } });
+  });
+
   it('retries a listing page after a provider error without losing earlier pages', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     let failures = 2;
