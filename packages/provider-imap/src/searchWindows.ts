@@ -154,6 +154,9 @@ export async function untilDeadline<T>(
   }
 }
 
+/** Told of each message that matchingUids reads, matching or not, with its arrival date if it asked for dates. */
+export type OnRow = (seq: number, uid: number, arrived: number) => void;
+
 /**
  * Run a server-side search, resolving undefined if it is still running at the
  * deadline. The caller must close the connection after an abandoned search.
@@ -163,7 +166,7 @@ export async function searchUntil(
   search: SearchObject,
   deadlineAt: number,
   byFetch: FetchAnswers = 'none',
-  onRow?: (seq: number) => void,
+  onRow?: OnRow,
 ): Promise<number[] | undefined> {
   return untilDeadline(client, matchingUids(client, search, byFetch, onRow), deadlineAt);
 }
@@ -281,6 +284,8 @@ export async function searchWindows(
     byFetch: FetchAnswers;
     /** Whether the server may search dates: never, once reading them proves slow, or before reading any. */
     searchDates: 'never' | 'later' | 'first';
+    /** Told of every message read for its arrival date. */
+    onDate?: (uid: number, arrived: number) => void;
   },
   time: { deadlineAt: number; raceDeadline: boolean; firstRangeMs: number },
   read: (uids: number[], span: number, nextUpper: number) => Promise<boolean>,
@@ -354,12 +359,17 @@ export async function searchWindows(
     signal?.throwIfAborted();
     const started = Date.now();
     let raceUntil = finished ? time.deadlineAt : Math.max(time.deadlineAt, started + time.firstRangeMs);
-    const ask = (search: SearchObject, onRow?: (seq: number) => void) =>
-      searchStep(async () =>
+    const ask = (search: SearchObject, eachRow?: OnRow) => {
+      const onRow: OnRow = (seq, uid, arrived) => {
+        eachRow?.(seq, uid, arrived);
+        folder.onDate?.(uid, arrived);
+      };
+      return searchStep(async () =>
         time.raceDeadline
           ? searchUntil(client, search, raceUntil, folder.byFetch, onRow)
           : matchingUids(client, search, folder.byFetch, onRow),
       );
+    };
     let datesAsked = false;
     const abandoned = (asked: number, askedAt: number): SearchWindows => {
       // After the first range, or once the server searched the dates, getting the dates may have used most of the
@@ -536,7 +546,7 @@ export async function matchingUids(
   client: ImapFlow,
   search: SearchObject,
   byFetch: FetchAnswers,
-  onRow?: (seq: number) => void,
+  onRow?: OnRow,
 ): Promise<number[]> {
   if (!answeredByFetch(search, byFetch)) return searchUids(client, search);
   // Some servers refuse a message-number range in an empty folder. The caller refreshed the count.
@@ -553,11 +563,11 @@ export async function matchingUids(
   const uids = new Set<number>();
   for await (const message of messages) {
     if (!Number.isSafeInteger(message.uid) || message.uid <= 0 || !inSet(message.uid)) continue;
-    onRow?.(message.seq);
+    const arrived = message.internalDate === undefined ? NaN : new Date(message.internalDate).getTime();
+    onRow?.(message.seq, message.uid, arrived);
     // The dates are a day wider than the query's, and each listed message is checked against its exact
     // range. A response without the arrival date asked for is another client's flag change.
     if (dated) {
-      const arrived = message.internalDate === undefined ? NaN : new Date(message.internalDate).getTime();
       if (Number.isNaN(arrived)) continue;
       if (since !== undefined && arrived < since) continue;
       if (before !== undefined && arrived >= before) continue;

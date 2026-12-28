@@ -349,7 +349,8 @@ export abstract class ImapMessages extends ImapFolders {
 
   protected async withMailbox<T>(
     path: string,
-    fn: (client: ImapFlow, uidValidity: string) => Promise<T>,
+    /** With a connection of the caller's own, selected says whether this call opened the folder on it. */
+    fn: (client: ImapFlow, uidValidity: string, selected: boolean) => Promise<T>,
     clientOverride?: ImapFlow,
     refresh = false,
     /** Whether a refused SELECT gets another try here. A caller that lists the folders and tries again passes false. */
@@ -380,7 +381,7 @@ export abstract class ImapMessages extends ImapFolders {
         }
         selected = true;
         await this.options.store.invalidateMailbox(path, uidValidity);
-        return await fn(client, uidValidity);
+        return await fn(client, uidValidity, client.mailbox !== opened);
       } catch (error) {
         const mapped = mapImapError(error);
         // Retry only before any mailbox work runs, and only once.
