@@ -12,6 +12,7 @@ import {
 } from '@fluxmail/core';
 import { downloadSnippets, inspectStructure } from './body.js';
 import { isDroppedConnection, mapImapError } from './errors.js';
+import { arrivedBefore, FolderDatesReader, openedFolder } from './folderDates.js';
 import { findMailboxPath, type ResolvedFolders } from './folders.js';
 import { toImapSearches } from './query.js';
 import type { ImapMessageLocation } from './types.js';
@@ -378,7 +379,7 @@ export abstract class ImapSearch extends ImapMessages {
       try {
         await this.withMailbox(
           path,
-          async (client, uidValidity) => {
+          async (client, uidValidity, selected) => {
             if (
               folderIndex === cursor.folder &&
               ((cursor.mailbox && cursor.mailbox !== path) ||
@@ -428,6 +429,25 @@ export abstract class ImapSearch extends ImapMessages {
               !readAllDates &&
               readDatesIn !== folderIndex &&
               !SLOW_DATE_SEARCH_HOST.test(this.options.credentials.imap.host);
+            // Most folders of a search get no new mail, so one whose arrival dates an earlier search read in full may
+            // need nothing more. Only a connection of the search's own is sure to have opened the folder just now.
+            const opened =
+              byFetch === 'dates' && selected && searchClient
+                ? openedFolder(
+                    {
+                      accountId: this.options.accountId,
+                      host: this.options.credentials.imap.host,
+                      user: this.options.credentials.imap.user,
+                    },
+                    path,
+                    uidValidity,
+                    mailbox,
+                  )
+                : undefined;
+            const since = searches[0]?.since;
+            if (opened && since instanceof Date && arrivedBefore(opened, since)) return;
+            const dates = opened && new FolderDatesReader(opened);
+            const onDate = dates && ((uid: number, arrived: number) => dates.add(uid, arrived));
             const sparse = typeof mailbox?.uidNext === 'number' && mailbox.uidNext > SEARCH_WINDOW_MAX_UIDS;
             // A slow server-side search can outlast the caller's hard deadline, and a
             // server that sends nothing while it searches can outlast the connection.
@@ -618,6 +638,7 @@ export abstract class ImapSearch extends ImapMessages {
                       : sparse && mailbox.exists <= SEARCH_WINDOW_UIDS
                         ? 'first'
                         : 'later',
+                    onDate,
                   },
                   {
                     deadlineAt: softDeadlineAt,
@@ -666,11 +687,12 @@ export abstract class ImapSearch extends ImapMessages {
                 const deadlineAt =
                   asked && firstTried ? Math.max(softDeadlineAt, started + DATE_SEARCH_MIN_MS) : searchDeadlineAt;
                 const narrowedSearch = narrowed(search, found);
+                const onRow = onDate && ((_seq: number, uid: number, arrived: number) => onDate(uid, arrived));
                 const run = () =>
                   searchStep(async () =>
                     deadlineAt === undefined
-                      ? matchingUids(client, narrowedSearch, byFetch)
-                      : searchUntil(client, narrowedSearch, deadlineAt, byFetch),
+                      ? matchingUids(client, narrowedSearch, byFetch, onRow)
+                      : searchUntil(client, narrowedSearch, deadlineAt, byFetch, onRow),
                   );
                 const askDates = () =>
                   searchStep(() => searchDatesUntil(client, search, deadlineAt ?? softDeadlineAt!)).catch(
@@ -708,6 +730,7 @@ export abstract class ImapSearch extends ImapMessages {
               if (paths.length === 1 || !(error instanceof SearchRefusedError)) throw error;
               refused = error;
             }
+            dates?.finish();
             if (unreadableHere) {
               unreadable += unreadableHere;
               diagnostics.push(messagesUnavailable(path, unreadableHere));
