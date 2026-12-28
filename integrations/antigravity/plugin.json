@@ -1,0 +1,21 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "fluxmail-cloud",
+  "displayName": "Fluxmail",
+  "version": "1.0.0",
+  "description": "Search, read, draft, send and organize email across Gmail, Outlook, iCloud, Yahoo, AOL, Fastmail and other IMAP mailboxes connected to Fluxmail Cloud.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Which emails across my work and personal inboxes still need a reply?",
+    "Find the latest email from a customer and draft a reply from the address it was sent to.",
+    "What's the total and due date on the latest invoice PDF in my email?"
+  ],
+  "author": {
+    "name": "Fluxmail LLC",
+    "url": "https://fluxmail.ai"
+  },
+  "homepage": "https://fluxmail.ai/cloud",
+  "repository": "https://github.com/fluxmailai/fluxmail",
+  "license": "Elastic-2.0",
+  "keywords": ["email", "gmail", "outlook", "icloud", "yahoo", "fastmail", "imap", "productivity"]
+}

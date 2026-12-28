@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "fluxmail": {
+      "url": "https://cloud.fluxmail.ai/mcp"
+    }
+  }
+}
