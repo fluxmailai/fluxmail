@@ -4,10 +4,14 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+## [0.37.4] - 2026-12-31
+
 ### Fixed
 
 - [MCP / CLI / REST] Get to the end of a search that combines dates with other filters in an IMAP folder that has lost most of its mail, when the server is slow to search the rest. Since 0.37.3, every page of such a search could come back empty and offer another one ([#470](https://github.com/fluxmailai/fluxmail/pull/470))
-- [MCP / CLI / REST] Finish more repeat searches with an `after` date in IMAP mailboxes with many folders on a slow or distant mail server. Fluxmail read the arrival dates of the mail in every folder for each search. While it runs, a Fluxmail server now remembers the newest date in each folder for up to a day, and skips folders that have only older mail and got no new mail since ([#471](https://github.com/fluxmailai/fluxmail/pull/471))
+- [MCP / CLI / REST] Finish more repeat searches with an `after` date in IMAP mailboxes with many folders on a slow or distant mail server. Fluxmail read the arrival dates of the mail in every folder for each search. While it runs, a Fluxmail server now remembers the newest date in each folder for up to a day, and skips folders that have only older mail and got no new mail since. Commands on a local instance start fresh each time, so they don't get faster ([#471](https://github.com/fluxmailai/fluxmail/pull/471))
+- [MCP / CLI / REST] List or search an IMAP folder when the server refuses to send one of its messages. The page leaves that message out, with `exhausted: false` and a `message_unavailable` warning. It failed with `provider_unavailable` on every try before, so older mail in the folder couldn't be reached. A page still fails when the server refuses a request and leaves more than 10 of its messages unsent, or when it refuses every message Fluxmail asks for in the folder ([#473](https://github.com/fluxmailai/fluxmail/pull/473))
+- [MCP / CLI / REST] Stop listing a blank email when another mail app changes a message's flags while Fluxmail reads an IMAP folder ([#473](https://github.com/fluxmailai/fluxmail/pull/473))
 
 ## [0.37.3] - 2026-12-27
 
@@ -810,7 +814,7 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 - Prevent hosted Microsoft OAuth responses from forwarding connection credentials through the HTTP referrer ([#43](https://github.com/churichard/fluxmail/pull/43))
 - Stop a pending IMAP connection immediately when its provider closes during setup ([#49](https://github.com/churichard/fluxmail/pull/49))
 
-[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.3...HEAD
+[Unreleased]: https://github.com/fluxmailai/fluxmail/compare/v0.37.4...HEAD
 [0.4.0]: https://github.com/churichard/fluxmail/compare/v0.3.0...v0.4.0
 [0.4.1]: https://github.com/churichard/fluxmail/compare/v0.4.0...v0.4.1
 [0.5.0]: https://github.com/churichard/fluxmail/compare/v0.4.1...v0.5.0
@@ -862,3 +866,4 @@ Only the breaking entries for the interfaces you use apply. An MCP-only integrat
 [0.37.1]: https://github.com/fluxmailai/fluxmail/compare/v0.37.0...v0.37.1
 [0.37.2]: https://github.com/fluxmailai/fluxmail/compare/v0.37.1...v0.37.2
 [0.37.3]: https://github.com/fluxmailai/fluxmail/compare/v0.37.2...v0.37.3
+[0.37.4]: https://github.com/fluxmailai/fluxmail/compare/v0.37.3...v0.37.4
