@@ -53,11 +53,11 @@ interface Mail {
    */
   broken?: 'envelope' | 'structure' | 'row' | 'flags' | 'date' | 'expunged';
   /**
-   * What the server can't read of this message: its `structure`, its `flags`, or everything but its UID
-   * (`content`). It leaves the message out of a fetch that asks for that. With `all`, it also leaves the message
+   * What the server can't read of this message: its `structure`, its `flags`, its `date`, or everything but its
+   * UID (`content`). It leaves the message out of a fetch that asks for that. With `all`, it also leaves the message
    * out when asked for the UID again, after listing it with the folder's UIDs.
    */
-  unread?: 'structure' | 'flags' | 'content' | 'all';
+  unread?: 'structure' | 'flags' | 'date' | 'content' | 'all';
   /** The items the server still sends in such a fetch, before it refuses the message. */
   partial?: RegExp;
 }
@@ -136,6 +136,7 @@ function unread(mail: Mail, command: string): boolean {
   const upper = command.toUpperCase();
   if (mail.unread === 'structure') return upper.includes('BODYSTRUCTURE');
   if (mail.unread === 'flags') return upper.includes('FLAGS');
+  if (mail.unread === 'date') return upper.includes('INTERNALDATE');
   if (mail.unread === 'all') return upper.startsWith('UID FETCH') || CONTENT.test(upper);
   return mail.unread === 'content' && CONTENT.test(upper);
 }
@@ -744,6 +745,44 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
   ] as const)('leaves out a message when the server sends $sent and refuses the rest', async ({ unread, partial }) => {
     const refused = mail(2, { unread, flags: ['\\Seen', '\\Flagged'], ...(partial ? { partial } : {}) });
     const test = await startServer([mail(1), refused, mail(3)], { always: true });
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items.map((item) => item.subject)).toEqual(['Message 3', 'Message 1']);
+      expect(page.exhausted).toBe(false);
+      expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable' })]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  // The server ends a fetch in OK when it sent another message, so nothing says it left one out.
+  it.each([
+    { first: 'all', second: 'structure', listed: ['Message 5', 'Message 4', 'Message 3', 'Message 1'] },
+    { first: 'flags', second: 'date', listed: ['Message 5', 'Message 3', 'Message 1'] },
+  ] as const)(
+    'warns about a message left out next to another it can not fully read: $first, $second',
+    async ({ first, second, listed }) => {
+      const flags = ['\\Seen', '\\Flagged'];
+      const test = await startServer([
+        mail(1),
+        mail(2, { unread: first, flags }),
+        mail(3),
+        mail(4, { unread: second }),
+        mail(5),
+      ]);
+      try {
+        const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+        expect(page.items.map((item) => item.subject)).toEqual(listed);
+        expect(page.exhausted).toBe(false);
+        expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable' })]);
+      } finally {
+        await test.close();
+      }
+    },
+  );
+
+  it('leaves out a message the server refuses the INTERNALDATE of', async () => {
+    const test = await startServer([mail(1), mail(2, { unread: 'date' }), mail(3)]);
     try {
       const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
       expect(page.items.map((item) => item.subject)).toEqual(['Message 3', 'Message 1']);

@@ -229,9 +229,10 @@ export function fetchRefused(client: ImapFlow, error: unknown): boolean {
 }
 
 /**
- * The replies to a UID FETCH from a server that can answer NO because of one message. After a NO, the messages
- * without a complete reply are fetched one at a time. refused gets the UIDs the server refuses even then, with
- * its reply.
+ * The replies to a UID FETCH from a server that can refuse one of its messages. It answers NO then, or leaves the
+ * message out and answers OK because it sent another. The messages without a complete reply are fetched one at a
+ * time, and refused gets the UIDs the server refuses even then, with its reply. Too many of them fail the read
+ * after a NO, and after an OK are left out as if they were expunged.
  */
 export async function fetchAnswered(
   client: ImapFlow,
@@ -240,19 +241,19 @@ export async function fetchAnswered(
   refused = new Map<number, unknown>(),
 ): Promise<Map<number, FetchMessageObject>> {
   const rows = new Map<number, FetchMessageObject>();
+  const left = () => uids.filter((uid) => !rows.has(uid));
   try {
-    return await fetchRows(client, uids, query, rows);
+    await fetchRows(client, uids, query, rows);
   } catch (error) {
     if (!fetchRefused(client, error)) throw error;
     dropIncomplete(rows, query);
-    const left = uids.filter((uid) => !rows.has(uid));
-    if (left.length > REFUSED_FETCH_MAX) throw error;
-    for (const uid of left) {
-      if (uids.length === 1) refused.set(uid, error);
-      else for (const [found, row] of await fetchAnswered(client, [uid], query, refused)) rows.set(found, row);
-    }
-    return rows;
+    if (left().length > REFUSED_FETCH_MAX) throw error;
+    if (uids.length === 1) for (const uid of left()) refused.set(uid, error);
   }
+  if (uids.length === 1 || left().length > REFUSED_FETCH_MAX) return rows;
+  for (const uid of left())
+    for (const [found, row] of await fetchAnswered(client, [uid], query, refused)) rows.set(found, row);
+  return rows;
 }
 
 /**
@@ -316,8 +317,8 @@ export async function recoverMetadata(
  * Asks for the FLAGS, the INTERNALDATE and the BODYSTRUCTURE of messages read from their headers alone, one
  * item at a time, and keeps each item whose reply can be parsed. A message whose FLAGS still can't be parsed is
  * listed as unread and not starred, and one without an INTERNALDATE is dated from its Date header. A message
- * whose FLAGS the server refuses is dropped from messages. Returns the UIDs whose BODYSTRUCTURE still can't be
- * read.
+ * whose FLAGS or INTERNALDATE the server refuses is dropped from messages. Returns the UIDs whose BODYSTRUCTURE
+ * still can't be read.
  */
 async function addSeparateItems(
   client: ImapFlow,
@@ -326,18 +327,18 @@ async function addSeparateItems(
   fetch: UidFetch,
   refused?: Map<number, unknown>,
 ): Promise<number[]> {
-  const unflagged = new Map<number, unknown>();
-  const flags = await fetch(client, uids, { flags: true }, unflagged);
-  for (const [uid, error] of unflagged) {
+  const dropped = new Map<number, unknown>();
+  const flags = await fetch(client, uids, { flags: true }, dropped);
+  const dates = await fetch(client, uids, { internalDate: true }, dropped);
+  for (const [uid, error] of dropped) {
     messages.delete(uid);
     refused?.set(uid, error);
   }
-  const flaggable = uids.filter((uid) => messages.has(uid));
-  if (!flaggable.length) return [];
-  const dates = await fetch(client, flaggable, { internalDate: true });
-  const structures = await fetch(client, flaggable, { bodyStructure: true });
+  const kept = uids.filter((uid) => messages.has(uid));
+  if (!kept.length) return [];
+  const structures = await fetch(client, kept, { bodyStructure: true });
   const withoutStructure: number[] = [];
-  for (const uid of flaggable) {
+  for (const uid of kept) {
     const message = messages.get(uid)!;
     const flagged = flags.get(uid)?.flags;
     if (flagged) message.flags = flagged;
