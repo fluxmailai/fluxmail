@@ -26,6 +26,7 @@ import {
   fetchRefused,
   fetchRows,
   recoverMetadata,
+  rowComplete,
   REFUSED_FETCH_MAX,
   snippetUnavailable,
   isoDate,
@@ -866,7 +867,8 @@ export abstract class ImapSearch extends ImapMessages {
    * fetch returned nothing for is read as recoverMetadata describes. unreadable has the UIDs the folder
    * holds that couldn't be read that way either, and withoutStructure those read without a BODYSTRUCTURE.
    * Some servers refuse a FETCH because of one message they can't read, and would refuse it on every try, so
-   * that message is unreadable instead of failing the page.
+   * that message is unreadable instead of failing the page. The page still fails when the server doesn't send
+   * another message either, because then it may refuse any of them, such as while its mail store is down.
    */
   private async fetchBatch(
     client: ImapFlow,
@@ -882,27 +884,55 @@ export abstract class ImapSearch extends ImapMessages {
       } catch (error) {
         if (!fetchRefused(client, error)) throw error;
         refusal = mapImapError(error, 'fetch');
+        for (const [uid, row] of messages) if (!rowComplete(row, LIST_FETCH)) messages.delete(uid);
       }
       const missing = uids.filter((uid) => !messages.has(uid));
       if (!missing.length) return complete;
       if (refusal && missing.length > REFUSED_FETCH_MAX) throw refusal;
       // An expunged UID answers nothing here either, and is left out as before.
-      const refused = new Set<number>();
+      const refused = new Map<number, unknown>();
       const held = await fetchAnswered(client, missing, { uid: true }, refused);
-      // The server refuses whatever it is asked, so nothing says that one message is the reason.
-      if (refusal && refused.size === uids.length) throw refusal;
       const recovered = await recoverMetadata(
         client,
         missing.filter((uid) => held.has(uid) || refused.has(uid)),
         HEADER_NAMES,
         fetchAnswered,
+        refused,
       );
       for (const [uid, message] of recovered.messages) messages.set(uid, message);
+      const left = recovered.unreadable.find((uid) => refused.has(uid));
+      if (left !== undefined && !(await this.sendsAnother(client, messages, refused)))
+        throw mapImapError(refused.get(left), 'fetch');
       return {
         messages,
         unreadable: new Set(recovered.unreadable),
         withoutStructure: new Set(recovered.withoutStructure),
       };
     });
+  }
+
+  /**
+   * Whether the server still sends the headers of a message other than the ones it refused: one the batch read,
+   * or else the last, first or middle message of the open folder.
+   */
+  private async sendsAnother(
+    client: ImapFlow,
+    read: Map<number, FetchMessageObject>,
+    refused: Map<number, unknown>,
+  ): Promise<boolean> {
+    const query = { uid: true, headers: HEADER_NAMES };
+    const sent = [...read.values()].find((message) => message.headers);
+    if (sent) return rowComplete((await fetchAnswered(client, [sent.uid], query)).get(sent.uid), query);
+    const total = client.mailbox ? client.mailbox.exists : 0;
+    if (!total) return false;
+    for (const sequence of new Set([total, 1, Math.ceil(total / 2)])) {
+      try {
+        for await (const message of client.fetch(String(sequence), query))
+          if (!refused.has(message.uid) && rowComplete(message, query)) return true;
+      } catch (error) {
+        if (!fetchRefused(client, error)) throw error;
+      }
+    }
+    return false;
   }
 }

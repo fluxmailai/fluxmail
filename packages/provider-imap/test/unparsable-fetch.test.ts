@@ -53,11 +53,12 @@ interface Mail {
    */
   broken?: 'envelope' | 'structure' | 'row' | 'flags' | 'date' | 'expunged';
   /**
-   * What the server can't read of this message: its `structure`, or everything but its UID (`content`). It leaves
-   * the message out of a fetch that asks for that. With `all`, it also does so when asked for the UID again, after
-   * listing it with the folder's UIDs.
+   * What the server can't read of this message: its `structure`, its `flags`, or everything but its UID
+   * (`content`). It leaves the message out of a fetch that asks for that. With `partial`, it sends the flags of
+   * such a message first. With `all`, it also leaves the message out when asked for the UID again, after listing
+   * it with the folder's UIDs.
    */
-  unread?: 'structure' | 'content' | 'all';
+  unread?: 'structure' | 'flags' | 'content' | 'partial' | 'all';
 }
 
 const literal = (value: string) => `{${Buffer.byteLength(value)}}\r\n${value}`;
@@ -126,12 +127,16 @@ function fetchRow(mail: Mail, seq: number, command: string): string {
   return `* ${seq} FETCH (${items.join(' ')})\r\n`;
 }
 
+/** What a server has to read a message for. It can answer its UID without. */
+const CONTENT = /FLAGS|INTERNALDATE|BODY/;
+
 /** Whether a FETCH asks for something the server can't read of the message. */
 function unread(mail: Mail, command: string): boolean {
   const upper = command.toUpperCase();
   if (mail.unread === 'structure') return upper.includes('BODYSTRUCTURE');
+  if (mail.unread === 'flags') return upper.includes('FLAGS');
   if (mail.unread === 'all') return upper.startsWith('UID FETCH');
-  return mail.unread === 'content' && /FLAGS|INTERNALDATE|BODY/.test(upper);
+  return (mail.unread === 'content' || mail.unread === 'partial') && CONTENT.test(upper);
 }
 
 function inSet(set: string, uid: number, highest: number): boolean {
@@ -145,9 +150,11 @@ function inSet(set: string, uid: number, highest: number): boolean {
 /**
  * A server whose replies for some messages can't be parsed, or that lists a message it no longer holds. A fetch
  * that leaves out a message the server can't read ends in OK when it sent other messages, and in NO, with the
- * refusal's response code, when it sent none. With `always`, it ends in NO either way.
+ * refusal's response code, when it sent none. With `always`, it ends in NO either way. With `downAfter`, the
+ * server can read that many messages, and none from then on.
  */
-async function startServer(mailbox: Mail[], refusal: { code?: string; always?: boolean } = {}) {
+async function startServer(mailbox: Mail[], refusal: { code?: string; always?: boolean; downAfter?: number } = {}) {
+  let readable = refusal.downAfter ?? Infinity;
   const sockets = new Set<Socket>();
   const commands: string[] = [];
   const held = () => mailbox.filter((mail) => mail.broken !== 'expunged');
@@ -197,10 +204,14 @@ async function startServer(mailbox: Mail[], refusal: { code?: string; always?: b
           let left = 0;
           messages.forEach((mail, index) => {
             if (!inSet(set, byUid ? mail.uid : index + 1, byUid ? highest : messages.length)) return;
-            if (unread(mail, command)) {
+            const content = CONTENT.test(upper);
+            if (unread(mail, command) || (content && readable <= 0)) {
+              if (mail.unread === 'partial' && upper.includes('FLAGS'))
+                socket.write(`* ${index + 1} FETCH (UID ${mail.uid} FLAGS (${mail.flags.join(' ')}))\r\n`);
               left += 1;
               return;
             }
+            if (content) readable -= 1;
             socket.write(fetchRow(mail, index + 1, command));
             sent += 1;
           });
@@ -679,13 +690,64 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
     }
   });
 
-  it('leaves out a refused message when the page asks for it alone', async () => {
-    const test = await startServer([mail(1, { unread: 'content' })]);
+  it.each(['content', 'all'] as const)(
+    'leaves out a refused message when the page asks for it alone: %s',
+    async (unread) => {
+      const test = await startServer([mail(1), mail(2, { unread, flags: ['\\Flagged'] }), mail(3)]);
+      try {
+        const page = await test.provider.listMessages({ folder: 'inbox', starred: true }, { pageSize: 10 });
+        expect(page.items).toEqual([]);
+        expect(page.exhausted).toBe(false);
+        expect(page.diagnostics).toContainEqual(expect.objectContaining({ code: 'message_unavailable' }));
+      } finally {
+        await test.close();
+      }
+    },
+  );
+
+  // Nothing tells one refused message from a server that can't read any.
+  it.each([1, 5])('fails the page when the server refuses all %i messages of the folder', async (count) => {
+    const test = await startServer(
+      Array.from({ length: count }, (_, index) => mail(index + 1, { unread: 'content' })),
+      { code: 'UNAVAILABLE' },
+    );
+    try {
+      await expect(test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 })).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { provider: 'imap', phase: 'fetch', reason: 'server_no', responseCode: 'UNAVAILABLE' },
+      });
+    } finally {
+      await test.close();
+    }
+  });
+
+  it.each([{ always: true }, { always: false }])(
+    'fails the page when the server stops reading mail partway through it: %o',
+    async ({ always }) => {
+      const test = await startServer([mail(1), mail(2), mail(3)], { always, downAfter: 1 });
+      try {
+        await expect(test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 })).rejects.toMatchObject({
+          code: 'provider_unavailable',
+          failure: { provider: 'imap', phase: 'fetch', reason: 'server_no' },
+        });
+      } finally {
+        await test.close();
+      }
+    },
+  );
+
+  it.each([
+    { sent: 'only its flags before it refuses the rest', unread: 'partial' },
+    { sent: 'everything but its flags', unread: 'flags' },
+  ] as const)('leaves out a message the server sends $sent', async ({ unread }) => {
+    const test = await startServer([mail(1), mail(2, { unread, flags: ['\\Seen', '\\Flagged'] }), mail(3)], {
+      always: true,
+    });
     try {
       const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
-      expect(page.items).toEqual([]);
+      expect(page.items.map((item) => item.subject)).toEqual(['Message 3', 'Message 1']);
       expect(page.exhausted).toBe(false);
-      expect(page.diagnostics).toContainEqual(expect.objectContaining({ code: 'message_unavailable' }));
+      expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable' })]);
     } finally {
       await test.close();
     }

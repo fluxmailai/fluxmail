@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ImapFlow, type FetchMessageObject, type MessageEnvelopeObject } from 'imapflow';
+import { ImapFlow, type FetchMessageObject, type FetchQueryObject, type MessageEnvelopeObject } from 'imapflow';
 import PostalMime, { type Address as PostalAddress } from 'postal-mime';
 import {
   EmailError,
@@ -191,11 +191,23 @@ export async function fetchRows(
   return rows;
 }
 
+/** Reads several messages. A fetch that reads past a refusal adds the messages the server refused to refused. */
 type UidFetch = (
   client: ImapFlow,
   uids: number[],
-  query: Parameters<ImapFlow['fetch']>[1],
+  query: FetchQueryObject,
+  refused?: Map<number, unknown>,
 ) => Promise<Map<number, FetchMessageObject>>;
+
+const FETCH_ITEMS = ['envelope', 'flags', 'internalDate', 'bodyStructure', 'headers'] as const;
+
+/**
+ * Whether a reply has every item the FETCH asked for. Before a NO, a row can hold less: a flag change another
+ * client made, or the part of a message the server could read.
+ */
+export function rowComplete(row: FetchMessageObject | undefined, query: FetchQueryObject): boolean {
+  return !!row && FETCH_ITEMS.every((item) => !query[item] || row[item] !== undefined);
+}
 
 /** The most messages a page asks for one at a time after the server refused to fetch them together. */
 export const REFUSED_FETCH_MAX = 10;
@@ -212,23 +224,24 @@ export function fetchRefused(client: ImapFlow, error: unknown): boolean {
 
 /**
  * The replies to a UID FETCH from a server that can answer NO because of one message. After a NO, the messages
- * without a reply are fetched one at a time. refused gets the UIDs the server refuses even then.
+ * without a complete reply are fetched one at a time. refused gets the UIDs the server refuses even then, with
+ * its reply.
  */
 export async function fetchAnswered(
   client: ImapFlow,
   uids: number[],
-  query: Parameters<ImapFlow['fetch']>[1],
-  refused = new Set<number>(),
+  query: FetchQueryObject,
+  refused = new Map<number, unknown>(),
 ): Promise<Map<number, FetchMessageObject>> {
   const rows = new Map<number, FetchMessageObject>();
   try {
     return await fetchRows(client, uids, query, rows);
   } catch (error) {
     if (!fetchRefused(client, error)) throw error;
-    const left = uids.filter((uid) => !rows.has(uid));
+    const left = uids.filter((uid) => !rowComplete(rows.get(uid), query));
     if (left.length > REFUSED_FETCH_MAX) throw error;
     for (const uid of left) {
-      if (uids.length === 1) refused.add(uid);
+      if (uids.length === 1) refused.set(uid, error);
       else for (const [found, row] of await fetchAnswered(client, [uid], query, refused)) rows.set(found, row);
     }
     return rows;
@@ -244,13 +257,14 @@ export async function fetchAnswered(
  * has its UID. One whose FLAGS or INTERNALDATE can't be parsed is read from its headers alone, and then
  * asked for each of those on its own, so one broken item doesn't lose the other. unreadable has the UIDs
  * that still gave no reply with headers. A FETCH the server refuses fails the read, unless fetch is
- * fetchAnswered, which reads what it can.
+ * fetchAnswered, which reads what it can and adds what it can't to refused.
  */
 export async function recoverMetadata(
   client: ImapFlow,
   held: number[],
   headers: true | string[],
-  fetch: UidFetch = fetchRows,
+  fetch: UidFetch = (on, uids, query) => fetchRows(on, uids, query),
+  refused?: Map<number, unknown>,
 ): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: number[]; withoutStructure: number[] }> {
   const messages = new Map<number, FetchMessageObject>();
   const withoutStructure: number[] = [];
@@ -263,12 +277,17 @@ export async function recoverMetadata(
   ];
   for (const attempt of attempts) {
     if (!unreadable.length) break;
-    const rows = await fetch(client, unreadable, {
-      ...(attempt.flags ? { flags: true } : {}),
-      ...(attempt.internalDate ? { internalDate: true } : {}),
-      ...(attempt.bodyStructure ? { bodyStructure: true } : {}),
-      headers: names,
-    });
+    const rows = await fetch(
+      client,
+      unreadable,
+      {
+        ...(attempt.flags ? { flags: true } : {}),
+        ...(attempt.internalDate ? { internalDate: true } : {}),
+        ...(attempt.bodyStructure ? { bodyStructure: true } : {}),
+        headers: names,
+      },
+      refused,
+    );
     const recovered: number[] = [];
     for (const uid of unreadable) {
       const row = rows.get(uid);
@@ -279,7 +298,7 @@ export async function recoverMetadata(
       if (attempt.flags && !attempt.bodyStructure) withoutStructure.push(uid);
     }
     if (!attempt.flags && recovered.length) {
-      withoutStructure.push(...(await addSeparateItems(client, recovered, messages, fetch)));
+      withoutStructure.push(...(await addSeparateItems(client, recovered, messages, fetch, refused)));
     }
     unreadable = unreadable.filter((uid) => !messages.has(uid));
   }
@@ -288,21 +307,30 @@ export async function recoverMetadata(
 
 /**
  * Asks for the FLAGS, the INTERNALDATE and the BODYSTRUCTURE of messages read from their headers alone, one
- * item at a time, and keeps each item whose reply can be parsed. A message whose FLAGS still can't be read is
- * listed as unread and not starred, and one without an INTERNALDATE is dated from its Date header. Returns the
- * UIDs whose BODYSTRUCTURE still can't be read.
+ * item at a time, and keeps each item whose reply can be parsed. A message whose FLAGS still can't be parsed is
+ * listed as unread and not starred, and one without an INTERNALDATE is dated from its Date header. A message
+ * whose FLAGS the server refuses is dropped from messages. Returns the UIDs whose BODYSTRUCTURE still can't be
+ * read.
  */
 async function addSeparateItems(
   client: ImapFlow,
   uids: number[],
   messages: Map<number, FetchMessageObject>,
   fetch: UidFetch,
+  refused?: Map<number, unknown>,
 ): Promise<number[]> {
-  const flags = await fetch(client, uids, { flags: true });
-  const dates = await fetch(client, uids, { internalDate: true });
-  const structures = await fetch(client, uids, { bodyStructure: true });
+  const unflagged = new Map<number, unknown>();
+  const flags = await fetch(client, uids, { flags: true }, unflagged);
+  for (const [uid, error] of unflagged) {
+    messages.delete(uid);
+    refused?.set(uid, error);
+  }
+  const flaggable = uids.filter((uid) => messages.has(uid));
+  if (!flaggable.length) return [];
+  const dates = await fetch(client, flaggable, { internalDate: true });
+  const structures = await fetch(client, flaggable, { bodyStructure: true });
   const withoutStructure: number[] = [];
-  for (const uid of uids) {
+  for (const uid of flaggable) {
     const message = messages.get(uid)!;
     const flagged = flags.get(uid)?.flags;
     if (flagged) message.flags = flagged;
