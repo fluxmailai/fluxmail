@@ -52,6 +52,12 @@ interface Mail {
    * item breaks. `expunged` lists the message in searches but answers no fetch for it.
    */
   broken?: 'envelope' | 'structure' | 'row' | 'flags' | 'date' | 'expunged';
+  /**
+   * What the server can't read of this message: its `structure`, or everything but its UID (`content`). It leaves
+   * the message out of a fetch that asks for that. With `all`, it also does so when asked for the UID again, after
+   * listing it with the folder's UIDs.
+   */
+  unread?: 'structure' | 'content' | 'all';
 }
 
 const literal = (value: string) => `{${Buffer.byteLength(value)}}\r\n${value}`;
@@ -120,6 +126,14 @@ function fetchRow(mail: Mail, seq: number, command: string): string {
   return `* ${seq} FETCH (${items.join(' ')})\r\n`;
 }
 
+/** Whether a FETCH asks for something the server can't read of the message. */
+function unread(mail: Mail, command: string): boolean {
+  const upper = command.toUpperCase();
+  if (mail.unread === 'structure') return upper.includes('BODYSTRUCTURE');
+  if (mail.unread === 'all') return upper.startsWith('UID FETCH');
+  return mail.unread === 'content' && /FLAGS|INTERNALDATE|BODY/.test(upper);
+}
+
 function inSet(set: string, uid: number, highest: number): boolean {
   return set.split(',').some((part) => {
     const [from = '', to = from] = part.split(':');
@@ -128,8 +142,12 @@ function inSet(set: string, uid: number, highest: number): boolean {
   });
 }
 
-/** A server whose replies for some messages can't be parsed, or that lists a message it no longer holds. */
-async function startServer(mailbox: Mail[]) {
+/**
+ * A server whose replies for some messages can't be parsed, or that lists a message it no longer holds. A fetch
+ * that leaves out a message the server can't read ends in OK when it sent other messages, and in NO, with the
+ * refusal's response code, when it sent none. With `always`, it ends in NO either way.
+ */
+async function startServer(mailbox: Mail[], refusal: { code?: string; always?: boolean } = {}) {
   const sockets = new Set<Socket>();
   const commands: string[] = [];
   const held = () => mailbox.filter((mail) => mail.broken !== 'expunged');
@@ -175,12 +193,22 @@ async function startServer(mailbox: Mail[]) {
         } else if (upper.startsWith('UID FETCH') || upper.startsWith('FETCH')) {
           const byUid = upper.startsWith('UID');
           const set = command.split(' ')[byUid ? 2 : 1]!;
+          let sent = 0;
+          let left = 0;
           messages.forEach((mail, index) => {
-            if (inSet(set, byUid ? mail.uid : index + 1, byUid ? highest : messages.length)) {
-              socket.write(fetchRow(mail, index + 1, command));
+            if (!inSet(set, byUid ? mail.uid : index + 1, byUid ? highest : messages.length)) return;
+            if (unread(mail, command)) {
+              left += 1;
+              return;
             }
+            socket.write(fetchRow(mail, index + 1, command));
+            sent += 1;
           });
-          socket.write(`${tag} OK done\r\n`);
+          socket.write(
+            left && (!sent || refusal.always)
+              ? `${tag} NO ${refusal.code ? `[${refusal.code}] ` : ''}Some messages could not be fetched\r\n`
+              : `${tag} OK done\r\n`,
+          );
         } else if (upper.startsWith('UID STORE')) {
           const [, , set = '', action = '', ...flags] = command.split(' ');
           messages.forEach((mail, index) => {
@@ -629,6 +657,102 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
     try {
       await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
       expect(test.commands.filter((command) => /^UID FETCH/i.test(command))).toHaveLength(1);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it.each([
+    { reply: 'NO', refusal: {} },
+    { reply: 'NO [UNAVAILABLE]', refusal: { code: 'UNAVAILABLE' } },
+    { reply: 'NO after the messages it can read', refusal: { always: true } },
+  ])('leaves out a message the server refuses to fetch with $reply', async ({ refusal }) => {
+    const test = await startServer([mail(1), mail(2, { unread: 'content' }), mail(3)], refusal);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items.map((item) => item.subject)).toEqual(['Message 3', 'Message 1']);
+      expect(page.exhausted).toBe(false);
+      expect(page.nextPageToken).toBeUndefined();
+      expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable', severity: 'warning' })]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('leaves out a refused message when the page asks for it alone', async () => {
+    const test = await startServer([mail(1, { unread: 'content' })]);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items).toEqual([]);
+      expect(page.exhausted).toBe(false);
+      expect(page.diagnostics).toContainEqual(expect.objectContaining({ code: 'message_unavailable' }));
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('leaves out a message the server refuses even the UID of', async () => {
+    const test = await startServer([mail(1), mail(2, { unread: 'all' }), mail(3)]);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items.map((item) => item.subject)).toEqual(['Message 3', 'Message 1']);
+      expect(page.exhausted).toBe(false);
+      expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable' })]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('lists a message the server refuses only the BODYSTRUCTURE of, next to one it refuses to fetch', async () => {
+    const test = await startServer(
+      [mail(1), mail(2, { unread: 'structure', flags: ['\\Seen', '\\Flagged'] }), mail(3, { unread: 'content' })],
+      { always: true },
+    );
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      expect(page.items.map((item) => item.subject)).toEqual(['Message 2', 'Message 1']);
+      expect(page.items[0]!.flags).toMatchObject({ read: true, starred: true });
+      expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable' })]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('fails the page when the server refuses every message on it', async () => {
+    const test = await startServer(Array.from({ length: 20 }, (_, index) => mail(index + 1, { unread: 'content' })));
+    try {
+      await expect(test.provider.listMessages({ folder: 'inbox' }, { pageSize: 20 })).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { provider: 'imap', phase: 'fetch', reason: 'server_no' },
+      });
+      expect(test.commands.filter((command) => /^UID FETCH/i.test(command))).toHaveLength(1);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('fails the page when the server asks for fewer commands', async () => {
+    const test = await startServer([mail(1), mail(2, { unread: 'content' }), mail(3)], { code: 'LIMIT' });
+    try {
+      await expect(test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 })).rejects.toMatchObject({
+        failure: { phase: 'fetch', reason: 'server_no', responseCode: 'LIMIT' },
+      });
+    } finally {
+      await test.close();
+    }
+  });
+
+  it('reports a refused read of one message as a refusal, so the caller can try again', async () => {
+    const mailbox = [mail(1), mail(2)];
+    const test = await startServer(mailbox);
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
+      mailbox[1]!.unread = 'content';
+      await expect(test.provider.getMessage(page.items[0]!.id)).rejects.toMatchObject({
+        code: 'provider_unavailable',
+        failure: { provider: 'imap', reason: 'server_no' },
+      });
+      expect(test.store.rows.has(page.items[0]!.id)).toBe(true);
     } finally {
       await test.close();
     }

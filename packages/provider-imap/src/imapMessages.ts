@@ -173,13 +173,15 @@ async function envelopeFromHeaders(raw: Buffer): Promise<MessageEnvelopeObject> 
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 
-/** The replies to a UID FETCH, by UID. */
+/**
+ * The replies to a UID FETCH, by UID. When the FETCH fails, the replies that came before are already in rows.
+ */
 export async function fetchRows(
   client: ImapFlow,
   uids: number[],
   query: Parameters<ImapFlow['fetch']>[1],
+  rows = new Map<number, FetchMessageObject>(),
 ): Promise<Map<number, FetchMessageObject>> {
-  const rows = new Map<number, FetchMessageObject>();
   // A FETCH can also carry a flag change another client made meanwhile, so rows for one UID are merged
   // instead of the last replacing the one the command asked for.
   for await (const message of client.fetch(uids.join(','), query, { uid: true })) {
@@ -187,6 +189,50 @@ export async function fetchRows(
     rows.set(message.uid, row ? Object.assign(row, message) : message);
   }
   return rows;
+}
+
+type UidFetch = (
+  client: ImapFlow,
+  uids: number[],
+  query: Parameters<ImapFlow['fetch']>[1],
+) => Promise<Map<number, FetchMessageObject>>;
+
+/** The most messages a page asks for one at a time after the server refused to fetch them together. */
+export const REFUSED_FETCH_MAX = 10;
+
+/**
+ * A NO to a FETCH that one of its messages may have caused, on a connection that still works. A server that asks
+ * for fewer commands isn't refusing a message.
+ */
+export function fetchRefused(client: ImapFlow, error: unknown): boolean {
+  if (!client.usable) return false;
+  const { failure } = mapImapError(error, 'fetch');
+  return failure?.reason === 'server_no' && failure.responseCode !== 'LIMIT' && failure.responseCode !== 'THROTTLED';
+}
+
+/**
+ * The replies to a UID FETCH from a server that can answer NO because of one message. After a NO, the messages
+ * without a reply are fetched one at a time. refused gets the UIDs the server refuses even then.
+ */
+export async function fetchAnswered(
+  client: ImapFlow,
+  uids: number[],
+  query: Parameters<ImapFlow['fetch']>[1],
+  refused = new Set<number>(),
+): Promise<Map<number, FetchMessageObject>> {
+  const rows = new Map<number, FetchMessageObject>();
+  try {
+    return await fetchRows(client, uids, query, rows);
+  } catch (error) {
+    if (!fetchRefused(client, error)) throw error;
+    const left = uids.filter((uid) => !rows.has(uid));
+    if (left.length > REFUSED_FETCH_MAX) throw error;
+    for (const uid of left) {
+      if (uids.length === 1) refused.add(uid);
+      else for (const [found, row] of await fetchAnswered(client, [uid], query, refused)) rows.set(found, row);
+    }
+    return rows;
+  }
 }
 
 /**
@@ -197,12 +243,14 @@ export async function fetchRows(
  * whose BODYSTRUCTURE can't be parsed either is read without it, and lists no attachments: withoutStructure
  * has its UID. One whose FLAGS or INTERNALDATE can't be parsed is read from its headers alone, and then
  * asked for each of those on its own, so one broken item doesn't lose the other. unreadable has the UIDs
- * that still gave no reply with headers.
+ * that still gave no reply with headers. A FETCH the server refuses fails the read, unless fetch is
+ * fetchAnswered, which reads what it can.
  */
 export async function recoverMetadata(
   client: ImapFlow,
   held: number[],
   headers: true | string[],
+  fetch: UidFetch = fetchRows,
 ): Promise<{ messages: Map<number, FetchMessageObject>; unreadable: number[]; withoutStructure: number[] }> {
   const messages = new Map<number, FetchMessageObject>();
   const withoutStructure: number[] = [];
@@ -215,7 +263,7 @@ export async function recoverMetadata(
   ];
   for (const attempt of attempts) {
     if (!unreadable.length) break;
-    const rows = await fetchRows(client, unreadable, {
+    const rows = await fetch(client, unreadable, {
       ...(attempt.flags ? { flags: true } : {}),
       ...(attempt.internalDate ? { internalDate: true } : {}),
       ...(attempt.bodyStructure ? { bodyStructure: true } : {}),
@@ -231,7 +279,7 @@ export async function recoverMetadata(
       if (attempt.flags && !attempt.bodyStructure) withoutStructure.push(uid);
     }
     if (!attempt.flags && recovered.length) {
-      withoutStructure.push(...(await addSeparateItems(client, recovered, messages)));
+      withoutStructure.push(...(await addSeparateItems(client, recovered, messages, fetch)));
     }
     unreadable = unreadable.filter((uid) => !messages.has(uid));
   }
@@ -248,10 +296,11 @@ async function addSeparateItems(
   client: ImapFlow,
   uids: number[],
   messages: Map<number, FetchMessageObject>,
+  fetch: UidFetch,
 ): Promise<number[]> {
-  const flags = await fetchRows(client, uids, { flags: true });
-  const dates = await fetchRows(client, uids, { internalDate: true });
-  const structures = await fetchRows(client, uids, { bodyStructure: true });
+  const flags = await fetch(client, uids, { flags: true });
+  const dates = await fetch(client, uids, { internalDate: true });
+  const structures = await fetch(client, uids, { bodyStructure: true });
   const withoutStructure: number[] = [];
   for (const uid of uids) {
     const message = messages.get(uid)!;
