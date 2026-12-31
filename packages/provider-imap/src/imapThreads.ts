@@ -7,13 +7,29 @@ import {
   UnreadableMessageError,
   fetchMetadata,
 } from './imapMessages.js';
-import { SearchRefusedError, searchStep, searchTimedOut, searchUids } from './searchWindows.js';
+import {
+  SearchRefusedError,
+  searchStep,
+  searchTimedOut,
+  searchTimeout,
+  searchUids,
+  untilDeadline,
+} from './searchWindows.js';
 import { ImapSearch } from './imapSearch.js';
 
 // Thread expansion searches each folder for this many message IDs at once. Each
 // ID adds three header criteria, which keeps the command under common IMAP line
 // limits.
 const THREAD_SEARCH_BATCH = 10;
+
+// How much longer than the deadline a search that is already running, and storing what it found, gets. Giving up on
+// it closes the connection, which the thread's messages are read on, so one that is about to finish is worth
+// waiting for.
+const THREAD_SEARCH_GRACE_MS = 5_000;
+
+// How a server refuses a new connection while it works on an old one's search. A server at its connection limit can
+// refuse the sign-in without saying why, which reads as a wrong password.
+const UNSERVED_CODES = new Set(['provider_unavailable', 'rate_limited', 'auth_expired']);
 
 /** Reads single messages and collects the messages of a thread. */
 export abstract class ImapThreads extends ImapSearch {
@@ -100,14 +116,9 @@ export abstract class ImapThreads extends ImapSearch {
       await fetchAll(locations);
     } catch (error) {
       // Replies the search found are read on a new connection, which a server still working on the search it
-      // didn't answer may not serve either. The thread then has the messages read so far, and the ones it couldn't
-      // read leave it again, so later pages, which read the stored thread, count the same messages.
-      if (
-        !searchStalled ||
-        !(error instanceof EmailError) ||
-        error.code !== 'provider_unavailable' ||
-        this.closes !== closes
-      )
+      // didn't answer may not serve either, or may refuse. The thread then has the messages read so far, and the
+      // ones it couldn't read leave it again, so later pages, which read the stored thread, count the same messages.
+      if (!searchStalled || !(error instanceof EmailError) || !UNSERVED_CODES.has(error.code) || this.closes !== closes)
         throw error;
       incomplete = true;
       for (const [messageId, previousThreadId] of joined) {
@@ -153,8 +164,9 @@ export abstract class ImapThreads extends ImapSearch {
     let stalled = false;
     let messageLeftOut = false;
     let refused = false;
+    const late = (graceMs = 0) => deadlineAt !== undefined && Date.now() >= deadlineAt + graceMs;
     const pastDeadline = () => {
-      if (deadlineAt !== undefined && Date.now() >= deadlineAt) incomplete = true;
+      if (late()) incomplete = true;
       return incomplete;
     };
     // Folders that already hold the thread's messages, then the inbox, sent and archive folders, are
@@ -182,21 +194,34 @@ export abstract class ImapThreads extends ImapSearch {
       for (const path of searchPaths) {
         if (pastDeadline()) break search;
         if (unsearched.has(path)) continue;
-        // The deadline is also checked between searches and fetches in a folder, though one search of a large
-        // folder can still run past it.
+        // The deadline is also checked between searches and fetches in a folder. A search still running then gets
+        // a little longer.
         try {
           await this.withMailbox(path, async (client, uidValidity) => {
             const uids = new Set<number>();
             for (let start = 0; start < pending.length; start += THREAD_SEARCH_BATCH) {
-              if (start > 0 && pastDeadline()) break;
+              // Also before the first search, as another call may have held the folder's lock until now.
+              if (pastDeadline()) break;
               try {
-                const found = await searchStep(() =>
+                const asked = searchStep(() =>
                   searchUids(client, {
                     or: pending
                       .slice(start, start + THREAD_SEARCH_BATCH)
                       .flatMap((identifier) => HEADER_NAMES.map((name) => ({ header: { [name]: identifier } }))),
                   }),
                 );
+                let found =
+                  deadlineAt === undefined
+                    ? await asked
+                    : await untilDeadline(client, asked, deadlineAt + THREAD_SEARCH_GRACE_MS);
+                // A change that waits behind the search would fail if the connection closed.
+                if (!found && this.unlockedChanges) found = await asked;
+                if (!found) {
+                  // The server is still working on the search, so the connection can't answer anything else.
+                  if (this.imap === client) this.imap = undefined;
+                  client.close();
+                  throw searchTimeout();
+                }
                 for (const uid of found) uids.add(uid);
               } catch (error) {
                 // The other searches may still find replies.
@@ -205,7 +230,10 @@ export abstract class ImapThreads extends ImapSearch {
               }
             }
             for (const uid of uids) {
-              if (pastDeadline()) return;
+              if (late(THREAD_SEARCH_GRACE_MS)) {
+                incomplete = true;
+                return;
+              }
               const existing = await this.options.store.findByLocation(path, uidValidity, uid);
               if (existing) {
                 if (existing.threadId !== id) {
