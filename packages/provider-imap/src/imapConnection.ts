@@ -126,6 +126,8 @@ export abstract class ImapConnection {
 
   /** Counts close() calls, so a reconnect that waited doesn't reopen a closed provider. */
   protected closes = 0;
+  /** How many changes that hold no folder lock are running on the shared connection. */
+  protected unlockedChanges = 0;
 
   constructor(protected readonly options: ImapProviderOptions) {}
 
@@ -141,6 +143,19 @@ export abstract class ImapConnection {
       clientInfo: { name: 'Fluxmail' },
       ...IMAP_PARSER_LIMITS,
     };
+  }
+
+  /**
+   * Runs a change on the shared connection that holds no folder lock, such as an APPEND. It isn't tried again when
+   * the connection closes, so a thread search keeps the connection open for it.
+   */
+  protected async unlockedChange<T>(fn: () => Promise<T>): Promise<T> {
+    this.unlockedChanges += 1;
+    try {
+      return await fn();
+    } finally {
+      this.unlockedChanges -= 1;
+    }
   }
 
   protected buildSmtp(): Transporter {

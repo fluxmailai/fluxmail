@@ -1,5 +1,5 @@
 import { createServer, type Socket } from 'node:net';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ImapFlow } from 'imapflow';
 import { ImapProvider } from '../src/imapProvider.js';
 import type { ImapMessageLocation, ImapStateStore } from '../src/types.js';
@@ -32,7 +32,7 @@ class MemoryStore implements ImapStateStore {
   async invalidateMailbox() {}
 }
 
-const FOLDERS = ['INBOX', 'Sent Messages', 'Archive', 'Projects'];
+const FOLDERS = ['INBOX', 'Sent Messages', 'Archive', 'Projects', 'Drafts'];
 const SOCKET_TIMEOUT_MS = 500;
 
 const stored: ImapMessageLocation = {
@@ -55,26 +55,66 @@ const source = (folder: string) =>
  * Real ImapFlow connections against a synthetic server whose folders each hold one message in reply to the stored
  * one. A search in a folder in `stalled` gets no answer, like a server still reading every message's headers, so
  * the client closes the connection when its socket timeout passes. Other connections still get answers unless
- * `busyAfterStall` is set, when a connection opened after a stalled search gets no greeting.
+ * `busyAfterStall` is set, when a connection opened after a stalled search gets no greeting. A search in a folder in
+ * `slow` gets no answer either, or only after `slowMs`, but the server keeps saying that it is working, so the socket
+ * timeout never passes.
  */
-async function mailbox({ stalled, busyAfterStall = false }: { stalled: string[]; busyAfterStall?: boolean }) {
+async function mailbox({
+  stalled = [],
+  slow = [],
+  slowMs,
+  busyAfterStall = false,
+  refuseSecondLogin,
+  onSelect,
+  onSearch,
+  beforeAppend,
+}: {
+  stalled?: string[];
+  slow?: string[];
+  slowMs?: number;
+  busyAfterStall?: boolean;
+  /** The server's answer to a LOGIN on any connection after the first. */
+  refuseSecondLogin?: string;
+  /** Called when a folder is opened, before the server answers. */
+  onSelect?: (folder: string) => void;
+  /** Called when the client starts a search. */
+  onSearch?: (folder: string) => void;
+  /** The client saves a message once this settles. */
+  beforeAppend?: Promise<void>;
+}) {
   const sockets = new Set<Socket>();
+  let connections = 0;
   const searched: string[] = [];
   let stalledOnce = false;
   let recovered = false;
   const server = createServer((socket) => {
     sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
+    connections += 1;
+    const connection = connections;
+    let working: NodeJS.Timeout | undefined;
+    socket.on('close', () => {
+      sockets.delete(socket);
+      clearInterval(working);
+    });
     socket.on('error', () => {});
     socket.setEncoding('utf8');
     if (busyAfterStall && stalledOnce && !recovered) return;
     socket.write('* OK [CAPABILITY IMAP4rev1] ready\r\n');
     let open: string | undefined;
     let buffered = '';
+    let literal = 0;
+    let appendTag = '';
     socket.on('data', (chunk: string) => {
       buffered += chunk;
       let end: number;
-      while ((end = buffered.indexOf('\r\n')) >= 0) {
+      while (true) {
+        if (literal) {
+          if (buffered.length < literal + 2) return;
+          buffered = buffered.slice(literal + 2);
+          literal = 0;
+          socket.write(`${appendTag} OK [APPENDUID 1 1] done\r\n`);
+        }
+        if ((end = buffered.indexOf('\r\n')) < 0) return;
         const line = buffered.slice(0, end);
         buffered = buffered.slice(end + 2);
         const [tag, ...words] = line.split(' ');
@@ -84,15 +124,29 @@ async function mailbox({ stalled, busyAfterStall = false }: { stalled: string[];
         } else if (command.startsWith('LIST')) {
           const lines = FOLDERS.map((name) => `* LIST (\\HasNoChildren) "/" "${name}"\r\n`).join('');
           socket.write(`${lines}${tag} OK done\r\n`);
+        } else if (command.startsWith('LOGIN') && refuseSecondLogin && connection > 1) {
+          socket.write(`${tag} ${refuseSecondLogin}\r\n`);
+        } else if (command.startsWith('APPEND')) {
+          literal = Number(/\{(\d+)\}$/.exec(command)![1]);
+          appendTag = tag!;
+          socket.write('+ ready\r\n');
         } else if (command.startsWith('SELECT') || command.startsWith('EXAMINE')) {
           const path = /"([^"]*)"|(\S+)$/.exec(words.slice(1).join(' '))!;
           open = path[1] ?? path[2]!;
+          onSelect?.(open);
           socket.write(
             `* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT 2] ok\r\n${tag} OK [READ-WRITE] done\r\n`,
           );
         } else if (command.includes('SEARCH')) {
           searched.push(open!);
-          if (stalled.includes(open!)) stalledOnce = true;
+          if (slow.includes(open!)) {
+            working = setInterval(() => socket.write('* OK Still searching\r\n'), SOCKET_TIMEOUT_MS / 5);
+            if (slowMs !== undefined)
+              setTimeout(() => {
+                clearInterval(working);
+                socket.write(`* SEARCH 1\r\n${tag} OK done\r\n`);
+              }, slowMs);
+          } else if (stalled.includes(open!)) stalledOnce = true;
           else socket.write(`* SEARCH 1\r\n${tag} OK done\r\n`);
         } else if (command.includes('FETCH')) {
           const folder = open!;
@@ -127,20 +181,33 @@ async function mailbox({ stalled, busyAfterStall = false }: { stalled: string[];
       saveSent: true,
     },
     store,
-    imapFactory: (options) =>
-      new ImapFlow({
+    imapFactory: (options) => {
+      const client = new ImapFlow({
         ...options,
         doSTARTTLS: false,
         disableAutoIdle: true,
         socketTimeout: SOCKET_TIMEOUT_MS,
         greetingTimeout: SOCKET_TIMEOUT_MS,
         logger: false,
-      }),
+      });
+      const search = client.search.bind(client);
+      client.search = (...args) => {
+        if (client.mailbox) onSearch?.(client.mailbox.path);
+        return search(...args);
+      };
+      const append = client.append.bind(client);
+      client.append = async (...args) => {
+        await beforeAppend;
+        return append(...args);
+      };
+      return client;
+    },
   });
   return {
     provider,
     store,
     searched,
+    connections: () => connections,
     recover() {
       recovered = true;
     },
@@ -199,6 +266,95 @@ describe('A thread search the mail server does not answer in time', () => {
     } finally {
       await test.close();
     }
+  });
+
+  describe('while the server says it is still working', () => {
+    const BUDGET_MS = 30_000;
+    /** The clock jumps to `late` past the deadline when the thread search opens Archive, or starts to search it. */
+    const readLate = async (
+      late: number,
+      options: Omit<Parameters<typeof mailbox>[0], 'onSelect' | 'onSearch' | 'beforeAppend'>,
+      { jumpAt = 'search', withDraft = false }: { jumpAt?: 'select' | 'search'; withDraft?: boolean } = {},
+    ) => {
+      const now = Date.now.bind(Date);
+      let ahead = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + ahead);
+      let searching!: () => void;
+      let draft: Promise<unknown> | undefined;
+      const test = await mailbox({
+        ...options,
+        onSelect: (folder) => {
+          if (folder === 'Archive' && jumpAt === 'select') ahead = BUDGET_MS + late;
+          if (folder === 'Sent Messages' && withDraft)
+            draft ??= test.provider.createDraft({
+              to: [{ email: 'demo@example.test' }],
+              subject: 'Queued',
+              body: { text: 'Synthetic body' },
+            });
+        },
+        onSearch: (folder) => {
+          if (folder !== 'Archive') return;
+          ahead = BUDGET_MS + late;
+          searching();
+        },
+        // The draft waits behind the search.
+        beforeAppend: new Promise((resolve) => (searching = resolve)),
+      });
+      try {
+        const thread = await test.provider.getThread('t1', { searchDeadlineAt: Date.now() + BUDGET_MS });
+        expect(thread.incomplete).toBe(true);
+        return {
+          found: subjects(thread.messages),
+          searched: test.searched,
+          draft: await draft,
+          connections: test.connections(),
+        };
+      } finally {
+        clock.mockRestore();
+        await test.close();
+      }
+    };
+
+    it('gives up on a search that runs well past the deadline and returns what it found', async () => {
+      const { found, searched, connections } = await readLate(4_500, { slow: ['Archive'] });
+      expect(found).toEqual(['Synthetic INBOX', 'Synthetic Sent Messages']);
+      expect(searched).toEqual(['INBOX', 'Sent Messages', 'Archive']);
+      // The reply is read on a new connection, since the first one is still searching.
+      expect(connections).toBe(2);
+    });
+
+    it('keeps the replies of a search that finishes soon after the deadline, and its connection', async () => {
+      const { found, searched, connections } = await readLate(1_000, {});
+      expect(found).toEqual(['Synthetic Archive', 'Synthetic INBOX', 'Synthetic Sent Messages']);
+      expect(searched).toEqual(['INBOX', 'Sent Messages', 'Archive']);
+      expect(connections).toBe(1);
+    });
+
+    it('starts no search once the deadline passed while it opened the folder', async () => {
+      const { found, searched, connections } = await readLate(6_000, {}, { jumpAt: 'select' });
+      expect(found).toEqual(['Synthetic INBOX', 'Synthetic Sent Messages']);
+      expect(searched).toEqual(['INBOX', 'Sent Messages']);
+      expect(connections).toBe(1);
+    });
+
+    it.each(['NO [LIMIT] Too many connections', 'NO Login failed'])(
+      'keeps the messages it read when the server answers the next sign-in with "%s"',
+      async (refuseSecondLogin) => {
+        const { found } = await readLate(4_500, { slow: ['Archive'], refuseSecondLogin });
+        expect(found).toEqual(['Synthetic INBOX']);
+      },
+    );
+
+    it('keeps the connection open for a draft that waits behind the search', async () => {
+      const { found, draft, connections } = await readLate(
+        4_500,
+        { slow: ['Archive'], slowMs: 1_000 },
+        { withDraft: true },
+      );
+      expect(draft).toMatchObject({ draftId: expect.any(String) });
+      expect(found).toEqual(['Synthetic INBOX', 'Synthetic Sent Messages']);
+      expect(connections).toBe(1);
+    });
   });
 
   it('still fails a listing whose search the server does not answer', async () => {

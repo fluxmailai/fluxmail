@@ -104,7 +104,7 @@ export abstract class ImapDelivery extends ImapThreads {
     const client = await this.client();
     let result: Awaited<ReturnType<ImapFlow['append']>>;
     try {
-      result = await client.append(path, raw, ['\\Draft']);
+      result = await this.unlockedChange(() => client.append(path, raw, ['\\Draft']));
     } catch (error) {
       throw mapImapError(error);
     }
@@ -271,7 +271,8 @@ export abstract class ImapDelivery extends ImapThreads {
     const path = this.resolved?.paths.sent;
     if (!path) return undefined;
     const parsed = await PostalMime.parse(raw, POSTAL_OPTIONS);
-    const result = await (await this.client()).append(path, raw, ['\\Seen']);
+    const client = await this.client();
+    const result = await this.unlockedChange(() => client.append(path, raw, ['\\Seen']));
     const appended = await this.appendedLocation(path, result, parsed.messageId, 'Sent copy');
     const headers: ParsedHeaders = {
       ...(parsed.messageId ? { messageId: parsed.messageId } : {}),

@@ -395,7 +395,8 @@ export abstract class ImapFolders extends ImapConnection {
       let actual: string;
       try {
         // A refused level re-lists the folders, which can replace a dropped connection.
-        const result = await (await this.client()).mailboxCreate(wanted);
+        const client = await this.client();
+        const result = await this.unlockedChange(() => client.mailboxCreate(wanted));
         // imapflow sends nothing, and reports nothing, on a connection that is no longer signed in.
         if (!result) {
           throw new EmailError(
@@ -534,7 +535,7 @@ export abstract class ImapFolders extends ImapConnection {
     // A \Noselect mailbox holds no messages, and servers refuse STATUS on one.
     if (!entry.flags.has('\\Noselect')) await requireNoMessages(client, path);
     try {
-      await deleteMailbox(client, path);
+      await this.unlockedChange(() => deleteMailbox(client, path));
     } finally {
       // The listing no longer matches the server whether or not the delete went through. Listing again keeps
       // folder roles available to reads running at the same time.
@@ -720,7 +721,7 @@ export abstract class ImapFolders extends ImapConnection {
     let renamedTo = target;
     let failure: EmailError | undefined;
     try {
-      const result = await client.mailboxRename(path, target);
+      const result = await this.unlockedChange(() => client.mailboxRename(path, target));
       // imapflow sends nothing, and reports nothing, on a connection that is no longer signed in.
       if (result) renamedTo = result.newPath ?? target;
       else failure = connectionClosed();
