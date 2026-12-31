@@ -201,12 +201,18 @@ type UidFetch = (
 
 const FETCH_ITEMS = ['envelope', 'flags', 'internalDate', 'bodyStructure', 'headers'] as const;
 
+/** Whether a reply has every item the FETCH asked for. */
+export function rowComplete(row: FetchMessageObject, query: FetchQueryObject): boolean {
+  return FETCH_ITEMS.every((item) => !query[item] || row[item] !== undefined);
+}
+
 /**
- * Whether a reply has every item the FETCH asked for. Before a NO, a row can hold less: a flag change another
- * client made, or the part of a message the server could read.
+ * Drops the rows a refused FETCH left without some of the items it asked for: a flag change another client made,
+ * or the part of a message the server could read. Used as they are, a message would look unread, or without
+ * attachments, because the server never said otherwise.
  */
-export function rowComplete(row: FetchMessageObject | undefined, query: FetchQueryObject): boolean {
-  return !!row && FETCH_ITEMS.every((item) => !query[item] || row[item] !== undefined);
+export function dropIncomplete(rows: Map<number, FetchMessageObject>, query: FetchQueryObject): void {
+  for (const [uid, row] of rows) if (!rowComplete(row, query)) rows.delete(uid);
 }
 
 /** The most messages a page asks for one at a time after the server refused to fetch them together. */
@@ -238,7 +244,8 @@ export async function fetchAnswered(
     return await fetchRows(client, uids, query, rows);
   } catch (error) {
     if (!fetchRefused(client, error)) throw error;
-    const left = uids.filter((uid) => !rowComplete(rows.get(uid), query));
+    dropIncomplete(rows, query);
+    const left = uids.filter((uid) => !rows.has(uid));
     if (left.length > REFUSED_FETCH_MAX) throw error;
     for (const uid of left) {
       if (uids.length === 1) refused.set(uid, error);

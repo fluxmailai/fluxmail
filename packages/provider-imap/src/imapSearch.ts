@@ -22,6 +22,7 @@ import {
   HEADER_NAMES,
   LIST_FETCH,
   unreadableFolder,
+  dropIncomplete,
   fetchAnswered,
   fetchRefused,
   fetchRows,
@@ -884,11 +885,15 @@ export abstract class ImapSearch extends ImapMessages {
       } catch (error) {
         if (!fetchRefused(client, error)) throw error;
         refusal = mapImapError(error, 'fetch');
-        for (const [uid, row] of messages) if (!rowComplete(row, LIST_FETCH)) messages.delete(uid);
+        dropIncomplete(messages, LIST_FETCH);
       }
+      // A row with neither is another client's flag change, not the server's reply for the message.
+      for (const [uid, row] of messages) if (!row.envelope && !row.headers) messages.delete(uid);
+      const sent = messages.keys().next().value;
       const missing = uids.filter((uid) => !messages.has(uid));
       if (!missing.length) return complete;
-      if (refusal && missing.length > REFUSED_FETCH_MAX) throw refusal;
+      if (refusal && (missing.length > REFUSED_FETCH_MAX || !(await this.sendsAnother(client, sent, missing))))
+        throw refusal;
       // An expunged UID answers nothing here either, and is left out as before.
       const refused = new Map<number, unknown>();
       const held = await fetchAnswered(client, missing, { uid: true }, refused);
@@ -901,7 +906,8 @@ export abstract class ImapSearch extends ImapMessages {
       );
       for (const [uid, message] of recovered.messages) messages.set(uid, message);
       const left = recovered.unreadable.find((uid) => refused.has(uid));
-      if (left !== undefined && !(await this.sendsAnother(client, messages, refused)))
+      // The server may have stopped sending any message while these were read again.
+      if (left !== undefined && !(await this.sendsAnother(client, sent, missing)))
         throw mapImapError(refused.get(left), 'fetch');
       return {
         messages,
@@ -912,23 +918,16 @@ export abstract class ImapSearch extends ImapMessages {
   }
 
   /**
-   * Whether the server still sends the headers of a message other than the ones it refused: one the batch read,
-   * or else the last, first or middle message of the open folder.
+   * Whether the server sends all of a message's list metadata, other than for the messages missing from a batch.
+   * Asks for one the batch read, or else for the last, first and middle messages of the open folder.
    */
-  private async sendsAnother(
-    client: ImapFlow,
-    read: Map<number, FetchMessageObject>,
-    refused: Map<number, unknown>,
-  ): Promise<boolean> {
-    const query = { uid: true, headers: HEADER_NAMES };
-    const sent = [...read.values()].find((message) => message.headers);
-    if (sent) return rowComplete((await fetchAnswered(client, [sent.uid], query)).get(sent.uid), query);
+  private async sendsAnother(client: ImapFlow, sent: number | undefined, missing: number[]): Promise<boolean> {
     const total = client.mailbox ? client.mailbox.exists : 0;
-    if (!total) return false;
-    for (const sequence of new Set([total, 1, Math.ceil(total / 2)])) {
+    const sequences = total ? new Set([total, 1, Math.ceil(total / 2)]) : [];
+    for (const range of sent === undefined ? sequences : [sent]) {
       try {
-        for await (const message of client.fetch(String(sequence), query))
-          if (!refused.has(message.uid) && rowComplete(message, query)) return true;
+        for await (const row of client.fetch(String(range), { uid: true, ...LIST_FETCH }, { uid: sent !== undefined }))
+          if (!missing.includes(row.uid) && rowComplete(row, LIST_FETCH)) return true;
       } catch (error) {
         if (!fetchRefused(client, error)) throw error;
       }

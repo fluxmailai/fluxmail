@@ -54,11 +54,12 @@ interface Mail {
   broken?: 'envelope' | 'structure' | 'row' | 'flags' | 'date' | 'expunged';
   /**
    * What the server can't read of this message: its `structure`, its `flags`, or everything but its UID
-   * (`content`). It leaves the message out of a fetch that asks for that. With `partial`, it sends the flags of
-   * such a message first. With `all`, it also leaves the message out when asked for the UID again, after listing
-   * it with the folder's UIDs.
+   * (`content`). It leaves the message out of a fetch that asks for that. With `all`, it also leaves the message
+   * out when asked for the UID again, after listing it with the folder's UIDs.
    */
-  unread?: 'structure' | 'flags' | 'content' | 'partial' | 'all';
+  unread?: 'structure' | 'flags' | 'content' | 'all';
+  /** The items the server still sends in such a fetch, before it refuses the message. */
+  partial?: RegExp;
 }
 
 const literal = (value: string) => `{${Buffer.byteLength(value)}}\r\n${value}`;
@@ -135,8 +136,8 @@ function unread(mail: Mail, command: string): boolean {
   const upper = command.toUpperCase();
   if (mail.unread === 'structure') return upper.includes('BODYSTRUCTURE');
   if (mail.unread === 'flags') return upper.includes('FLAGS');
-  if (mail.unread === 'all') return upper.startsWith('UID FETCH');
-  return (mail.unread === 'content' || mail.unread === 'partial') && CONTENT.test(upper);
+  if (mail.unread === 'all') return upper.startsWith('UID FETCH') || CONTENT.test(upper);
+  return mail.unread === 'content' && CONTENT.test(upper);
 }
 
 function inSet(set: string, uid: number, highest: number): boolean {
@@ -206,8 +207,8 @@ async function startServer(mailbox: Mail[], refusal: { code?: string; always?: b
             if (!inSet(set, byUid ? mail.uid : index + 1, byUid ? highest : messages.length)) return;
             const content = CONTENT.test(upper);
             if (unread(mail, command) || (content && readable <= 0)) {
-              if (mail.unread === 'partial' && upper.includes('FLAGS'))
-                socket.write(`* ${index + 1} FETCH (UID ${mail.uid} FLAGS (${mail.flags.join(' ')}))\r\n`);
+              const part = mail.partial && command.match(mail.partial)?.join(' ');
+              if (part) socket.write(fetchRow(mail, index + 1, part));
               left += 1;
               return;
             }
@@ -737,12 +738,12 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
   );
 
   it.each([
-    { sent: 'only its flags before it refuses the rest', unread: 'partial' },
-    { sent: 'everything but its flags', unread: 'flags' },
-  ] as const)('leaves out a message the server sends $sent', async ({ unread }) => {
-    const test = await startServer([mail(1), mail(2, { unread, flags: ['\\Seen', '\\Flagged'] }), mail(3)], {
-      always: true,
-    });
+    { sent: 'only its flags', unread: 'content', partial: /FLAGS/g },
+    { sent: 'everything but its flags', unread: 'flags', partial: undefined },
+    { sent: 'its headers without its flags', unread: 'flags', partial: /INTERNALDATE|BODY\S*\[.*\]/g },
+  ] as const)('leaves out a message when the server sends $sent and refuses the rest', async ({ unread, partial }) => {
+    const refused = mail(2, { unread, flags: ['\\Seen', '\\Flagged'], ...(partial ? { partial } : {}) });
+    const test = await startServer([mail(1), refused, mail(3)], { always: true });
     try {
       const page = await test.provider.listMessages({ folder: 'inbox' }, { pageSize: 10 });
       expect(page.items.map((item) => item.subject)).toEqual(['Message 3', 'Message 1']);
@@ -752,6 +753,35 @@ describe('IMAP messages whose FETCH reply can not be parsed', () => {
       await test.close();
     }
   });
+
+  it('does not guess about attachments when the server sends headers and refuses the BODYSTRUCTURE', async () => {
+    const refused = mail(2, { unread: 'structure', partial: /FLAGS|INTERNALDATE|BODY\S*\[.*\]/g });
+    const test = await startServer([mail(1), refused, mail(3)], { always: true });
+    try {
+      const page = await test.provider.listMessages({ folder: 'inbox', hasAttachment: true }, { pageSize: 10 });
+      expect(page.items).toEqual([]);
+      expect(page.exhausted).toBe(false);
+      expect(page.diagnostics).toEqual([expect.objectContaining({ code: 'message_unavailable' })]);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it.each(['content', 'flags', 'all'] as const)(
+    'fails a page soon when the server refuses that of every message: %s',
+    async (unread) => {
+      const test = await startServer(Array.from({ length: 30 }, (_, index) => mail(index + 1, { unread })));
+      try {
+        await expect(test.provider.listMessages({ folder: 'inbox' }, { pageSize: 9 })).rejects.toMatchObject({
+          code: 'provider_unavailable',
+          failure: { provider: 'imap', phase: 'fetch', reason: 'server_no' },
+        });
+        expect(test.commands.filter((command) => /^(UID )?FETCH/i.test(command)).length).toBeLessThan(20);
+      } finally {
+        await test.close();
+      }
+    },
+  );
 
   it('leaves out a message the server refuses even the UID of', async () => {
     const test = await startServer([mail(1), mail(2, { unread: 'all' }), mail(3)]);
