@@ -26,6 +26,9 @@ function imapSetupAuthHint(email: string, imapHost: string, phase: string | unde
     return `${signInMailboxName(signIn)} mailboxes connect through ${signIn.name} sign-in. Add this mailbox with the ${signIn.id} provider instead of imap.`;
   }
   const known = hostMailProvider(imapHost) ?? emailMailProvider(email);
+  if (known?.accountPasswordHelp) {
+    return `${known.name} requires ${known.password}. ${known.accountPasswordHelp} See ${known.help}.`;
+  }
   if (known) {
     return `${known.name} requires ${known.password} instead of your regular password. See ${known.help} to create one.`;
   }

@@ -585,7 +585,7 @@ function resolveImapServers(email: string, opts: AddAccountOptions, command: Com
     const missing = imapHost ? '--smtp-host' : '--imap-host';
     throw new EmailError(
       'invalid_request',
-      `${missing} is required for IMAP accounts. Fluxmail fills in the servers only for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail addresses.`,
+      `${missing} is required for IMAP accounts. Fluxmail fills in the servers only for iCloud Mail, Yahoo Mail, AOL Mail, Fastmail and Sky Mail addresses.`,
     );
   }
   const filled: string[] = [];
@@ -1638,12 +1638,18 @@ export function createCliProgram(options: CliProgramOptions = {}): Command {
     .option('--hosted', 'Use FLUXMAIL_PUBLIC_URL for the OAuth callback')
     .option('--email <address>', 'Mailbox address (required for IMAP)')
     .option('--display-name <name>', 'Sender name for IMAP messages')
-    .option('--imap-host <host>', 'IMAP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail')
+    .option(
+      '--imap-host <host>',
+      'IMAP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail, Fastmail and Sky Mail',
+    )
     .option('--imap-port <port>', 'IMAP server port', '993')
     .option('--imap-security <mode>', 'IMAP security: tls or starttls; defaults to tls on port 993, otherwise starttls')
     .option('--imap-user <user>', 'IMAP username; defaults to the mailbox address')
     .option('--imap-password-env <name>', 'Read the IMAP password from this environment variable')
-    .option('--smtp-host <host>', 'SMTP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail')
+    .option(
+      '--smtp-host <host>',
+      'SMTP server hostname; filled in for iCloud Mail, Yahoo Mail, AOL Mail, Fastmail and Sky Mail',
+    )
     .option('--smtp-port <port>', 'SMTP server port', '587')
     .option('--smtp-security <mode>', 'SMTP security: tls or starttls; defaults to tls on port 465, otherwise starttls')
     .option('--smtp-user <user>', 'SMTP username; defaults to the IMAP username')

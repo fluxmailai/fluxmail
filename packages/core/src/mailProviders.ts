@@ -70,7 +70,7 @@ export interface MailServer {
 }
 
 /** Every known provider's id. Adding a provider means adding its id here first. */
-export const mailProviderIds = ['icloud', 'yahoo', 'aol', 'fastmail'] as const;
+export const mailProviderIds = ['icloud', 'yahoo', 'aol', 'fastmail', 'sky'] as const;
 
 export type MailProviderId = (typeof mailProviderIds)[number];
 
@@ -79,8 +79,13 @@ export interface MailProvider {
   name: string;
   /** The password the provider requires for IMAP, such as "an app password". */
   password: string;
-  /** The provider's article about creating that password. */
+  /** The provider's article about that password. */
   help: string;
+  /**
+   * What to do when the server rejects the password, for a provider that takes
+   * the account's own one. Without this, the password is one the user creates.
+   */
+  accountPasswordHelp?: string;
   domains: readonly string[];
   /** Suffixes of the provider's mail exchangers, for custom domains it hosts. */
   exchangers?: readonly string[];
@@ -132,6 +137,18 @@ export const mailProviders: readonly MailProvider[] = [
     exchangers: ['messagingengine.com'],
     imap: { host: 'imap.fastmail.com', port: 993 },
     smtp: { host: 'smtp.fastmail.com', port: 465 },
+  },
+  {
+    // Yahoo runs these mailboxes, but Sky withdrew app passwords for them in
+    // 2026. Its own servers take the Sky iD password.
+    id: 'sky',
+    name: 'Sky Mail',
+    password: 'your Sky iD password',
+    help: 'https://www.sky.com/help/articles/getting-started-with-sky-yahoo-mail',
+    accountPasswordHelp: 'If it is correct, select Unlock your emails on the Sky help page, then try again.',
+    domains: ['sky.com'],
+    imap: { host: 'imap.tools.sky.com', port: 993 },
+    smtp: { host: 'smtp.tools.sky.com', port: 465 },
   },
 ];
 

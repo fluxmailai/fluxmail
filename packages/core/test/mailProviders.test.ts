@@ -24,6 +24,11 @@ describe('known mail providers', () => {
     expect(emailDomain('no-domain')).toBe('');
     expect(emailMailProvider('Me@ICLOUD.com')?.id).toBe('icloud');
     expect(emailMailProvider('me@yahoo.com.au')?.id).toBe('yahoo');
+    expect(emailMailProvider('me@sky.com')).toMatchObject({
+      id: 'sky',
+      imap: { host: 'imap.tools.sky.com', port: 993 },
+      smtp: { host: 'smtp.tools.sky.com', port: 465 },
+    });
     expect(emailMailProvider('me@example.com')).toBeUndefined();
     expect(hostMailProvider(' IMAP.fastmail.com ')?.id).toBe('fastmail');
     expect(smtpHostMailProvider(' SMTP.aol.com ')?.id).toBe('aol');

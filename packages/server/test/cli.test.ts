@@ -1182,7 +1182,7 @@ describe('CLI telemetry', () => {
       expect(unknown.bodies).toEqual([]);
       expect(unknown.exitCode).toBe(2);
       expect(unknown.errors).toContain(
-        '--imap-host is required for IMAP accounts. Fluxmail fills in the servers only for iCloud Mail, Yahoo Mail, AOL Mail and Fastmail addresses.',
+        '--imap-host is required for IMAP accounts. Fluxmail fills in the servers only for iCloud Mail, Yahoo Mail, AOL Mail, Fastmail and Sky Mail addresses.',
       );
 
       const gmail = await addImap(['imap', '--email', 'me@gmail.com']);
