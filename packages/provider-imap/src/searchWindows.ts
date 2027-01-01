@@ -38,6 +38,12 @@ export async function searchStep<T>(fn: () => Promise<T>): Promise<T> {
  */
 export class SearchRefusedError extends EmailError {}
 
+/** Whether all that a strict search found wrong with the server's reply is that it ended without a result. */
+function repliedWithoutResult(error: unknown): boolean {
+  const problems = (error as { details?: { problems?: unknown } } | null)?.details?.problems;
+  return Array.isArray(problems) && problems.length === 1 && problems[0] === 'no answer';
+}
+
 /**
  * The UIDs a SEARCH matches in the open folder. ImapFlow resolves false when the server answers NO or BAD, which
  * must not read as no matches, and gives the reply's status and code only in its 'response' event. With strict, a
@@ -56,15 +62,13 @@ export async function searchUids(client: ImapFlow, search: SearchObject, strict 
     found = await client.search(search, { uid: true, ...(strict ? { strict } : {}) });
   } catch (error) {
     if (!strict || (error as { code?: unknown } | null)?.code !== 'InvalidSearchResponse') throw error;
-    throw new SearchRefusedError(
-      'provider_unavailable',
-      'The mail server sent an invalid reply to the search',
-      undefined,
-      {
+    throw Object.assign(
+      new SearchRefusedError('provider_unavailable', 'The mail server sent an invalid reply to the search', undefined, {
         provider: 'imap',
         phase: 'search',
         reason: 'invalid_response',
-      },
+      }),
+      { cause: error },
     );
   } finally {
     // A connection may be lent again and run many more searches.
@@ -180,7 +184,25 @@ export async function searchDatesUntil(
   search: SearchObject,
   deadlineAt: number,
 ): Promise<number[] | undefined> {
-  return untilDeadline(client, searchUids(client, search, true), deadlineAt);
+  return untilDeadline(client, searchDates(client, search), deadlineAt);
+}
+
+/**
+ * Some servers, such as iCloud's, end a search that matches nothing without a result, where the standard asks for an
+ * empty one. To tell that from a reply that went missing, the server searches for the dates outside these too. Mail
+ * there shows that it can search the folder's dates.
+ */
+async function searchDates(client: ImapFlow, search: SearchObject): Promise<number[]> {
+  try {
+    return await searchUids(client, search, true);
+  } catch (error) {
+    if (!(error instanceof SearchRefusedError) || !repliedWithoutResult(error.cause)) throw error;
+    if (client.mailbox && client.mailbox.exists === 0) return [];
+    const { since, before, ...rest } = search;
+    const outside = [...(since ? [{ before: since }] : []), ...(before ? [{ since: before }] : [])];
+    if (outside.length && (await searchUids(client, { ...rest, or: outside }, true)).length) return [];
+    throw error;
+  }
 }
 
 /** UIDs in a folder's first search range, and the limits on later ranges. */
