@@ -7,6 +7,7 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 ### Fixed
 
 - [MCP / CLI / REST] Return the messages found so far when one search for the rest of an IMAP thread runs far past its time limit, with `incomplete: true`. Fluxmail stopped only between searches before, so a mail server that kept working on one could hold up reading the thread for more than a minute ([#475](https://github.com/fluxmailai/fluxmail/pull/475))
+- [MCP / CLI / REST] Finish more searches that combine dates with a sender, subject, text or other filter on IMAP servers such as iCloud's, which end a search that matches nothing without listing a result. Fluxmail took that for a refusal and went back to reading the date of every message, so a page could run out of time with nothing on it ([#476](https://github.com/fluxmailai/fluxmail/pull/476))
 
 ## [0.37.4] - 2026-12-31
 

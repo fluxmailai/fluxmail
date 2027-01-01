@@ -24,6 +24,8 @@ interface Folder {
   msPerDate?: number;
   /** How long it takes to search arrival dates, or what it does instead. */
   dateSearchMs?: number | 'refused' | 'dropped';
+  /** Ends a search without a result when nothing matches, or every time. */
+  silent?: 'empty' | 'always';
   /** Whether it refuses to say which UID a message number has. */
   refusesProbes?: boolean;
 }
@@ -52,6 +54,7 @@ function server({
   datesMs = 0,
   msPerDate = 0,
   dateSearchMs = 0,
+  silent,
   refusesProbes = false,
 }: Folder) {
   const dates: string[] = [];
@@ -76,11 +79,18 @@ function server({
         }
         if (dateSearchMs === 'refused') return false;
         const arrived = (uid: number) => START + dayOf(uid) * DAY;
-        return covered.filter(
-          (uid) =>
-            (query.since === undefined || arrived(uid) >= Number(query.since)) &&
-            (query.before === undefined || arrived(uid) < Number(query.before)),
+        const fits = (uid: number, { since, before }: SearchObject) =>
+          (since === undefined || arrived(uid) >= Number(since)) &&
+          (before === undefined || arrived(uid) < Number(before));
+        const matched = covered.filter(
+          (uid) => fits(uid, query) && (query.or ?? [{}]).some((either) => fits(uid, either)),
         );
+        if (silent === 'always' || (silent === 'empty' && !matched.length))
+          throw Object.assign(new Error('The SEARCH answer could not be read in full'), {
+            code: 'InvalidSearchResponse',
+            details: { problems: ['no answer'] },
+          });
+        return matched;
       }
       const word = String(query.text);
       searches.push({ uid: set, word, messages: covered.length });
@@ -503,6 +513,44 @@ describe('searchWindows on a mail server that sends arrival dates slowly', () =>
 
     expect(result).toEqual({ span: 500, readDates: 'all' });
     expect(dateSearches).toHaveLength(1);
+    expect(dates.at(-1)).toMatch(/^1:/);
+  });
+
+  it.each([
+    ['after', { after: 100 }],
+    ['before', { before: 0 }],
+    ['between', { after: 200, before: 300 }],
+  ])('takes a search that ends without a result as no mail %s those dates', async (_name, dates) => {
+    const { result, found, dateSearches, tookMs } = await searchFolder(
+      { ...slowDates, silent: 'empty' },
+      { words: ['invoice'], ...dates, searchDates: 'later' },
+    );
+
+    expect(result).toEqual({ span: 500 });
+    expect(found).toEqual([]);
+    // The second asks for the mail outside the dates.
+    expect(dateSearches).toHaveLength(2);
+    expect(tookMs).toBeLessThan(5_000);
+  });
+
+  it('finds mail from the dates on a server that gives no result when there is none', async () => {
+    const { found, dateSearches } = await searchFolder(
+      { ...slowDates, silent: 'empty' },
+      { words: ['invoice'], after: 20, before: 30, searchDates: 'later' },
+    );
+
+    expect(found).toEqual([25_000]);
+    expect(dateSearches).toHaveLength(1);
+  });
+
+  it('reads the dates when the server gives no result for the other dates either', async () => {
+    const { result, found, dates } = await searchFolder(
+      { ...slowDates, uids: range(1, 40_000), silent: 'always' },
+      { words: ['invoice'], after: 20, before: 30, searchDates: 'later' },
+    );
+
+    expect(found).toEqual([25_000]);
+    expect(result).toEqual({ span: expect.any(Number), readDates: 'all' });
     expect(dates.at(-1)).toMatch(/^1:/);
   });
 
