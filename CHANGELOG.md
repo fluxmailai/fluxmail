@@ -4,6 +4,11 @@ Fluxmail records user-facing changes in this file. The format follows [Common Ch
 
 ## [Unreleased]
 
+### Added
+
+- [CLI] Fill in the servers for Sky Mail (`sky.com`) addresses when adding an IMAP mailbox ([#477](https://github.com/fluxmailai/fluxmail/pull/477))
+- [CLI / REST] Say how to fix a rejected Sky Mail login when connecting a mailbox: use the Sky iD password, because Sky no longer offers app passwords, and sync it with email apps through Unlock your emails on Sky's help page ([#477](https://github.com/fluxmailai/fluxmail/pull/477))
+
 ### Fixed
 
 - [MCP / CLI / REST] Return the messages found so far when one search for the rest of an IMAP thread runs far past its time limit, with `incomplete: true`. Fluxmail stopped only between searches before, so a mail server that kept working on one could hold up reading the thread for more than a minute ([#475](https://github.com/fluxmailai/fluxmail/pull/475))

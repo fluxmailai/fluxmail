@@ -10,7 +10,7 @@ Fluxmail can connect to email providers that offer IMAP for reading mail and SMT
 
 Before you start, find the IMAP and SMTP settings from your email provider. Some providers require an app password instead of your usual email password.
 
-For iCloud Mail, Yahoo Mail, AOL Mail and Fastmail addresses, Fluxmail fills in the servers and ports, so you can leave out `--imap-host` and `--smtp-host`. These providers require an app password. Yahoo Mail and AOL Mail keep their own copy of the mail you send, so Fluxmail doesn't save a second one to the Sent folder of a new mailbox. Pass `--save-sent` to save one anyway.
+For iCloud Mail, Yahoo Mail, AOL Mail, Fastmail and Sky Mail addresses, Fluxmail fills in the servers and ports, so you can leave out `--imap-host` and `--smtp-host`. These providers require an app password, except Sky Mail, which uses your Sky iD password. Yahoo Mail and AOL Mail keep their own copy of the mail you send, so Fluxmail doesn't save a second one to the Sent folder of a new mailbox. Pass `--save-sent` to save one anyway.
 
 Connect Gmail and Outlook.com mailboxes with Google or Microsoft sign-in instead. See [Gmail setup](/docs/connect-gmail-to-mcp) and [Outlook setup](/docs/connect-outlook-to-mcp).
 

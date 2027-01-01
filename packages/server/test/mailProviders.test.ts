@@ -34,6 +34,17 @@ describe('IMAP setup login errors', () => {
     );
   });
 
+  it('asks for the account password where the provider has no app passwords', () => {
+    const error = explainImapSetupError(rejected(), 'me@sky.com', 'imap.tools.sky.com') as EmailError;
+
+    expect(error.message).toBe(
+      'IMAP/SMTP authentication failed: Command failed (NO: Invalid credentials). ' +
+        'Sky Mail requires your Sky iD password. ' +
+        'If it is correct, select Unlock your emails on the Sky help page, then try again. ' +
+        'See https://www.sky.com/help/articles/getting-started-with-sky-yahoo-mail.',
+    );
+  });
+
   it('suggests Google or Microsoft sign-in for their mailboxes', () => {
     const error = explainImapSetupError(rejected(), 'me@example.com', 'outlook.office365.com') as EmailError;
 
